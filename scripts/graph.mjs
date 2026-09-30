@@ -66,7 +66,8 @@ function walkMarkdownFiles(dir, base = dir, acc = [], seen = new Set()) {
     const target = statSync(full, { throwIfNoEntry: false });
     if (!target) continue;
     if (target.isDirectory()) {
-      walkMarkdownFiles(full, base, acc, seen);
+      // A directory holding its own `.git` is a vendored repository, not hub context.
+      if (entry.name !== '.git' && !existsSync(path.join(full, '.git'))) walkMarkdownFiles(full, base, acc, seen);
     } else if (MUTABLE_EXTENSIONS.includes(path.extname(entry.name))) {
       // Node ids are POSIX throughout, because every link in a document is written with `/`.
       // Keeping the platform separator here would make no link resolve on Windows.

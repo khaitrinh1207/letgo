@@ -24,6 +24,8 @@ Three invariants define every decision:
 | Hub exists | Audit with `hub.mjs doctor` (structure, routes, tool checksums) and `hub.mjs lint` (link health, orphans, stale evidence) |
 | Layout is obsolete | Snapshot first, migrate, then compare old and new |
 | Runtime discovery differs | Run `sync-agents.mjs` for MCP configuration and `sync-skill-bridges.mjs` for skills — both report by default, `--write` applies — then `doctor` |
+| A fact must be found | `hub.mjs search "<English terms or identifiers>"` (see Search and history) |
+| Earlier context is needed, or edits must be recorded | `hub.mjs history`, `hub.mjs show <hash> [path]`, `hub.mjs checkpoint` |
 
 `_config/agents.json` `targets` names the runtimes in use; `mcpTargets` narrows which of their MCP
 files `sync-agents.mjs` owns. A runtime whose MCP file must carry credentials stays in `targets` and
@@ -46,6 +48,30 @@ node <skill>/scripts/scaffold.mjs \
 
 The workspace root owns `AGENTS.md`; the hub owns `README.md` and agent context. Scaffold is
 idempotent and never overwrites an existing file.
+
+`AGENTS.md` is the only entry file. Claude Code reads it natively from v2.1.277, but only while no
+`CLAUDE.md`, `CLAUDE.local.md` or `.claude/CLAUDE.md` sits in that directory or above it — such a
+file replaces `AGENTS.md` for Claude Code. Where an older Claude Code must be served, put a
+`CLAUDE.md` whose first line is `@AGENTS.md` in every root instead. `doctor` reports one that does not forward to `AGENTS.md`
+(a symlink, or a first line `@AGENTS.md`), and a workspace-root one that hides a repository's
+`AGENTS.md`.
+
+## Search and history
+
+- `hub.mjs search "<terms>"` — BM25 over every hub document, rebuilt in memory per call so it is
+  never stale. It ranks files, prints each file's best sections as `path:start-end` with the heading
+  trail and document type, and the top section in full. The hub is written in English: query with the
+  words and identifiers a design document would use. `--feature`, `--page`, `--full`, `--all`
+  (archive and skill references), `--json`. Output stays under ~20 KB.
+- `hub.mjs search --eval` scores retrieval against `_config/retrieval-eval.json` (recall@k, MRR,
+  latency, output size). A case answers when a result is the listed file or contains its answer
+  tokens, so moving or merging documents does not turn a right answer into a miss.
+- A hub under its own git repository records itself with `hub.mjs checkpoint` — wire
+  `checkpoint --auto` to the runtime's end-of-turn hook. It refuses live JWTs, credentialed connection
+  strings and private keys; secrets stay in git-ignored `*.local.*` or `.env*` files.
+- `hub.mjs history [feature|path]` lists the commits that touched it (`--deleted` for removals);
+  `hub.mjs show <hash> [path]` prints a file as it was, paged and line-numbered, resolving a file
+  deleted by that commit to its last version (`--diff`, `--out`). Agents use these, not raw git.
 
 ## Which hub a command resolves
 
@@ -170,7 +196,13 @@ the question that decays without anyone noticing:
 - orphans no route reaches and no document links to;
 - headings a route promised would answer something, with nothing under them;
 - registry rows pointing at files that no longer exist, evidence past its refresh limit, and
-  evidence labels that can never expire because they carry no date or no source location.
+  evidence labels that can never expire because they carry no date or no source location;
+- context cost past its budget (tokens estimated as bytes / 4): a route over ~20k tokens, a routed
+  document over ~8k, a `current-context.md` over ~2.5k, a `summary` over 300 characters, an
+  `AGENTS.md` over 120 lines — compact by promoting, distilling, splitting at H2 and archiving,
+  never by deleting history;
+- evidence cited under `/tmp` or an agent scratch directory, which no longer exists;
+- a hub under git that stopped recording: a refused checkpoint, or changes uncommitted for 24 hours.
 
 `archive/` and `plans/_*` are excluded: retired rounds are history, and history is allowed to point
 at things that are gone. `graph.mjs build` counts their broken links apart from live ones for the
@@ -203,6 +235,7 @@ node <hub>/_tools/hub.mjs doctor
 node <hub>/_tools/hub.mjs registry check
 node <hub>/_tools/graph.mjs build          # rewrites _graph.json
 node <hub>/_tools/hub.mjs lint             # reads _graph.json, so build first
+node <hub>/_tools/hub.mjs search --eval     # retrieval quality, when _config/retrieval-eval.json exists
 node <hub>/_tools/sync-skill-bridges.mjs   # dry run; --write creates the bridges
 node <hub>/_tools/sync-agents.mjs          # dry run; --write applies the MCP configuration
 ```

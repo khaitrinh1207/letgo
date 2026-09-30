@@ -20,6 +20,15 @@ node .agents/_tools/hub.mjs status <feature>     # add --json for MR ids, branch
 picking work up. `plans/_REGISTRY.md` lists every feature (generated — never hand-edit it).
 `.agents/README.md` has the full route table.
 
+To find a fact anywhere in the hub, search in the hub's English vocabulary and identifiers; for an
+exact literal, name the hub path explicitly, because `.agents` is a symlink searches skip:
+
+```bash
+node .agents/_tools/hub.mjs search "<terms>"          # ranked files, best sections, line ranges
+node .agents/_tools/hub.mjs show <hash> <path>        # a document as it was; history lists hashes
+rg -n "<literal>" .agents/
+```
+
 ## Writing back
 
 Each document answers ONE question. Write what you learned into the document that owns that
@@ -27,7 +36,8 @@ question — the map is `.agents/plans/_INSTRUCTION.md` §"Where to write". Neve
 file you happened to have open, and never record the same fact twice.
 
 After changing plans, tooling or skills, run `hub.mjs doctor`, `hub.mjs registry check`, and
-`graph.mjs build && graph.mjs broken`.
+`graph.mjs build && hub.mjs lint`. If the hub keeps its own git history, `hub.mjs checkpoint`
+records the change (an end-of-turn hook usually does it for you).
 
 ## Context contract
 

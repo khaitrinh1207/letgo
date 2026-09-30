@@ -53,9 +53,9 @@ test('the scaffolded instructions teach an agent to read by route and to write b
   }
 });
 
-// Claude Code auto-loads CLAUDE.md while Codex and OpenCode load AGENTS.md. Without the alias a
-// scaffolded hub is invisible to Claude Code, and every instruction written above never arrives.
-test('every declared runtime has an entry file that resolves, at the root and in each repository', () => {
+// Every runtime in use reads AGENTS.md, Claude Code natively since v2.1.277. A CLAUDE.md written
+// beside it would make Claude Code read that file instead, so scaffold writes none.
+test('AGENTS.md is the only entry file, at the root and in each repository', () => {
   const workspace = mkdtempSync(path.join(tmpdir(), 'letgo-entry-'));
   mkdirSync(path.join(workspace, 'api'), { recursive: true });
   mkdirSync(path.join(workspace, 'web'), { recursive: true });
@@ -65,7 +65,7 @@ test('every declared runtime has an entry file that resolves, at the root and in
   for (const root of [workspace, path.join(workspace, 'api'), path.join(workspace, 'web')]) {
     const agents = readFileSync(path.join(root, 'AGENTS.md'), 'utf8');
     assert.match(agents, /hub\.mjs route <feature> --intent/, `${root}/AGENTS.md must name the route command`);
-    assert.match(readFileSync(path.join(root, 'CLAUDE.md'), 'utf8'), /AGENTS\.md/, `${root}/CLAUDE.md must point at AGENTS.md`);
+    assert.equal(existsSync(path.join(root, 'CLAUDE.md')), false, `${root}/CLAUDE.md would make Claude Code skip AGENTS.md`);
   }
 
   // The reachability check must see the repositories, which means scaffold recorded them.

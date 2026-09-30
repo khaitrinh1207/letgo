@@ -76,22 +76,6 @@ function installTool(scriptName, targetPath) {
   return entry ? 0 : 1;
 }
 
-// Runtimes disagree on which filename they auto-load: Codex, OpenCode and Cursor read AGENTS.md,
-// Claude Code reads CLAUDE.md. Without an entry file of its own, a scaffolded hub is invisible to
-// Claude Code. A one-line pointer rather than a symlink, because symlinks need elevation on Windows.
-const runtimeEntryAliases = { claude: 'CLAUDE.md' };
-const entryPointer = '# Instructions\n\nFollow [`AGENTS.md`](./AGENTS.md) in this directory. It is the single instruction source here;\nnothing is duplicated into this file.\n';
-
-function ensureEntryAliases(root) {
-  const targets = JSON.parse(render('_config/agents.json')).targets ?? {};
-  let written = 0;
-  for (const [runtime, enabled] of Object.entries(targets)) {
-    const alias = runtimeEntryAliases[runtime];
-    if (enabled && alias) written += writeIfMissing(root, alias, entryPointer);
-  }
-  return written;
-}
-
 // existsSync follows the link, so a dangling `.agents` reads as absent and then fails to be
 // created. lstat sees the link itself, which is the only way to tell "no link" from "broken link".
 function ensureRepoHubLink(repo) {
@@ -150,6 +134,8 @@ const installedTools = [
   ['lint-plans.mjs', 'plans/_tools/lint-plans.mjs'],
   ['graph.mjs', '_tools/graph.mjs'],
   ['hub.mjs', '_tools/hub.mjs'],
+  ['history.mjs', '_tools/history.mjs'],
+  ['search.mjs', '_tools/search.mjs'],
   ['scaffold.mjs', '_tools/scaffold.mjs'],
   ['sync-agents.mjs', '_tools/sync-agents.mjs'],
   ['sync-skill-bridges.mjs', '_tools/sync-skill-bridges.mjs'],
@@ -165,15 +151,14 @@ created += writeIfMissing(hub, 'scripts/README.md', render('scripts/README.md'))
 created += writeIfMissing(hub, '_config/project.json', render('_config/project.json'));
 created += writeIfMissing(hub, '_config/agents.json', render('_config/agents.json'));
 
-created += ensureEntryAliases(workspace);
-
+// AGENTS.md is the only entry file: every runtime in use reads it, Claude Code natively since
+// v2.1.277, and a CLAUDE.md written beside it would make Claude Code skip AGENTS.md altogether.
 for (const repo of repos) {
   created += writeIfMissing(hub, `context/${repo}/README.md`, render('context-repo.md.tmpl', { REPO_NAME: repo }));
   ensureRepoHubLink(repo);
   const repoRoot = path.join(workspace, repo);
   if (!existsSync(repoRoot)) continue;
   created += writeIfMissing(repoRoot, 'AGENTS.md', render('repo-AGENTS.md.tmpl', { REPO_NAME: repo }));
-  created += ensureEntryAliases(repoRoot);
 }
 for (const directory of ['skills', 'plans', 'context']) mkdirSync(path.join(hub, directory), { recursive: true });
 

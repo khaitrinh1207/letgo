@@ -6,17 +6,28 @@ import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { checkpoint, history, historyFindings, show } from './history.mjs';
+import { evaluate, search } from './search.mjs';
 
 const args = process.argv.slice(2);
 const option = (name) => {
   const index = args.indexOf(name);
   return index >= 0 ? args[index + 1] : undefined;
 };
-const positional = args.filter((entry, index) => !entry.startsWith('--') && (index === 0 || !args[index - 1].startsWith('--')));
+// Only these flags consume the next argument; a boolean flag before a query must not swallow it.
+const VALUE_OPTIONS = new Set(['--hub', '--intent', '--manifest', '--cache', '--message', '--limit', '--page', '--out', '--feature', '--eval']);
+const positional = args.filter((entry, index) => !entry.startsWith('--') && (index === 0 || !VALUE_OPTIONS.has(args[index - 1])));
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 
 const usage = `Usage: hub.mjs [--hub PATH] <command>
 
+  search "<terms>" [--feature SLUG] [--page N] [--limit N] [--full] [--all] [--json]
+                          BM25 over every hub document: ranks files, prints the best sections of
+                          each with line ranges, the top one in full. Query in the hub's English
+                          vocabulary and identifiers. --all adds archive/ and skill references.
+  search --eval [FILE] [--raw]
+                          Score search against a fixture (default _config/retrieval-eval.json):
+                          recall@k, MRR, latency, output size, misses. --raw uses question text.
   route <feature> --intent <resume|business|implementation|release|operations>
                           Print the documents that answer that intent, one per line.
   status <feature> [--json]
@@ -35,6 +46,17 @@ const usage = `Usage: hub.mjs [--hub PATH] <command>
   snapshot diff --manifest PATH
                           Copy plans/ outside the hub and compare a later state against it.
   compare <feature>       Diff documentedRevision..HEAD over each repository's scopedPaths.
+  checkpoint [--message TEXT] [--auto]
+                          Commit every hub change to the hub's own git history. Refuses when a
+                          live secret would enter history. --auto is silent and never fails, for
+                          end-of-turn hooks.
+  history [feature|path] [--limit N] [--deleted]
+                          Commits that touched a feature, folder or file (newest first);
+                          --deleted lists removals only.
+  show <hash> [path] [--page N] [--diff] [--out FILE]
+                          Read a file as it was at a commit, with line numbers and paging. A file
+                          deleted by that commit resolves to its last version. Without a path,
+                          summarise the commit; --diff prints the change; --out exports it.
 
 Hub selection is fail-closed: --hub, else the hub this tool was installed into, else the
 nearest .agents above the working directory. It never guesses when none of those resolve.`;
@@ -182,6 +204,7 @@ function validateFeature(slug, errors) {
   if (feature.schemaVersion !== 1) errors.push(`${slug}: schemaVersion must be 1`);
   if (feature.id !== slug) errors.push(`${slug}: id must match its folder name`);
   if (!['active', 'maintenance', 'superseded'].includes(feature.lifecycle)) errors.push(`${slug}: invalid lifecycle ${feature.lifecycle}`);
+  if (typeof feature.summary !== 'string' || !feature.summary.trim()) errors.push(`${slug}: summary is required — the registry and every status call print it`);
   const routeSignatures = new Map();
   for (const [intent, files] of Object.entries(feature.contextRoutes ?? {})) {
     if (!Array.isArray(files)) {
@@ -266,33 +289,57 @@ function identifierLintFiles(slug, feature) {
   return found;
 }
 
-const runtimeEntryAliases = { claude: 'CLAUDE.md' };
+// Claude Code reads AGENTS.md natively (v2.1.277+), but only while none of these files exists in
+// the working directory or above it; once one does, Claude Code reads CLAUDE.md files instead.
+const CLAUDE_INSTRUCTION_FILES = ['CLAUDE.md', 'CLAUDE.local.md', '.claude/CLAUDE.md'];
 
-// A hub only reaches an agent through the file that agent auto-loads. Runtimes disagree on the
-// filename, so a hub can be perfectly valid and still be invisible to half of them.
-function unreachableRuntimes() {
-  const configPath = path.join(hub, '_config', 'agents.json');
+function instructionRoots() {
   const projectPath = path.join(hub, '_config', 'project.json');
-  if (!existsSync(configPath)) return [];
-  const targets = JSON.parse(readFileSync(configPath, 'utf8')).targets ?? {};
   const workspace = path.dirname(hub);
   const roots = [{ label: 'workspace', path: workspace }];
-  if (existsSync(projectPath)) {
-    for (const repository of JSON.parse(readFileSync(projectPath, 'utf8')).repositories ?? []) {
-      const repoRoot = path.resolve(workspace, repository.path);
-      if (existsSync(repoRoot)) roots.push({ label: repository.path, path: repoRoot });
+  if (!existsSync(projectPath)) return roots;
+  for (const repository of JSON.parse(readFileSync(projectPath, 'utf8')).repositories ?? []) {
+    const repoRoot = path.resolve(workspace, repository.path);
+    if (existsSync(repoRoot)) roots.push({ label: repository.path, path: repoRoot });
+  }
+  return roots;
+}
+
+const presentClaudeFiles = (root) => CLAUDE_INSTRUCTION_FILES.filter((file) => lstatSync(path.join(root.path, file), { throwIfNoEntry: false }));
+
+// A symlink to AGENTS.md or a leading `@AGENTS.md` import still delivers AGENTS.md exactly once.
+function forwardsToAgentsMd(root, file) {
+  const full = path.join(root.path, file);
+  const agents = path.join(root.path, 'AGENTS.md');
+  if (lstatSync(full).isSymbolicLink()) return existsSync(full) && existsSync(agents) && realpathSync(full) === realpathSync(agents);
+  return /^@AGENTS\.md\s*$/m.test(readFileSync(full, 'utf8'));
+}
+
+function claudeShadowing(roots) {
+  const problems = [];
+  const holders = roots.filter((root) => presentClaudeFiles(root).length);
+  for (const root of holders) {
+    for (const file of presentClaudeFiles(root).filter((candidate) => !forwardsToAgentsMd(root, candidate))) {
+      problems.push(`${root.label}: ${file} makes Claude Code read it instead of AGENTS.md — delete it, or make it a symlink to AGENTS.md or a file whose first line is @AGENTS.md`);
     }
   }
-  const missing = [];
-  for (const root of roots) {
-    if (!existsSync(path.join(root.path, 'AGENTS.md'))) missing.push(`${root.label}: AGENTS.md is missing, so no runtime loads this hub there`);
-    for (const [runtime, enabled] of Object.entries(targets)) {
-      const alias = runtimeEntryAliases[runtime];
-      if (enabled && alias && !existsSync(path.join(root.path, alias))) {
-        missing.push(`${root.label}: ${runtime} is enabled but ${alias} is missing, so ${runtime} never loads this hub`);
-      }
-    }
+  for (const root of roots.filter((candidate) => !presentClaudeFiles(candidate).length)) {
+    const ancestor = holders.find((holder) => root.path.startsWith(`${holder.path}${path.sep}`));
+    if (ancestor) problems.push(`${root.label}: ${ancestor.label} holds ${presentClaudeFiles(ancestor).join(', ')}, so Claude Code reads only CLAUDE.md files here and skips this AGENTS.md — remove the ancestor file`);
   }
+  return problems;
+}
+
+// A hub only reaches an agent through the file that agent auto-loads.
+function unreachableRuntimes() {
+  const configPath = path.join(hub, '_config', 'agents.json');
+  if (!existsSync(configPath)) return [];
+  const targets = JSON.parse(readFileSync(configPath, 'utf8')).targets ?? {};
+  const roots = instructionRoots();
+  const missing = roots
+    .filter((root) => !existsSync(path.join(root.path, 'AGENTS.md')))
+    .map((root) => `${root.label}: AGENTS.md is missing, so no runtime loads this hub there`);
+  if (targets.claude) missing.push(...claudeShadowing(roots));
   return missing;
 }
 
@@ -332,7 +379,7 @@ function driftedTools() {
 
 // Everything the frame scaffolds or generates. A project declares its own additions in
 // `_config/project.json` `topLevelExtensions`; anything else at the top level is a stray.
-const frameTopLevel = ['README.md', 'context', 'plans', 'memories', 'docs', 'environments', 'releases', 'skills', 'scripts', '_config', '_tools', '_graph.json'];
+const frameTopLevel = ['README.md', 'context', 'plans', 'memories', 'docs', 'environments', 'releases', 'skills', 'scripts', '_config', '_tools', '_graph.json', '.git', '.gitignore', '.ignore'];
 
 function strayTopLevelEntries() {
   const allowed = new Set([...frameTopLevel, ...(projectConfig().topLevelExtensions ?? [])]);
@@ -412,12 +459,71 @@ function markdownFiles(root) {
       const full = path.join(directory, entry.name);
       const target = statSync(full, { throwIfNoEntry: false });
       if (!target) continue;
-      if (target.isDirectory()) walk(full);
-      else if (entry.name.endsWith('.md')) found.push(full);
+      if (target.isDirectory()) {
+        if (!isVendoredRepository(full)) walk(full);
+      } else if (entry.name.endsWith('.md')) found.push(full);
     }
   };
   if (existsSync(root)) walk(root);
   return found;
+}
+
+// A directory holding its own `.git` is a vendored repository with its own history, not hub context.
+function isVendoredRepository(directory) {
+  return path.basename(directory) === '.git' || existsSync(path.join(directory, '.git'));
+}
+
+// A routed document is read whole into an agent's context, so its size is a context cost rather
+// than a storage cost. Tokens are estimated as bytes / 4, close enough for English Markdown.
+const CONTEXT_BUDGETS = { documentTokens: 8_000, currentContextTokens: 2_500, routeTokens: 20_000, summaryCharacters: 300, instructionLines: 120 };
+const estimatedTokens = (file) => Math.ceil(statSync(file).size / 4);
+
+function featureBudgetFindings(slug) {
+  const findings = [];
+  const feature = readFeature(slug);
+  const maintenance = (message) => findings.push({ severity: 'maintenance', message });
+  if ((feature.summary ?? '').length > CONTEXT_BUDGETS.summaryCharacters) {
+    maintenance(`plans/${slug}/feature.yml: summary is ${feature.summary.length} characters, over ${CONTEXT_BUDGETS.summaryCharacters} — state where the work stands; history belongs in current-context.md or archive/`);
+  }
+  const currentContext = path.join(plansDir, slug, 'current-context.md');
+  if (existsSync(currentContext) && estimatedTokens(currentContext) > CONTEXT_BUDGETS.currentContextTokens) {
+    maintenance(`plans/${slug}/current-context.md: ~${estimatedTokens(currentContext)} tokens, over ${CONTEXT_BUDGETS.currentContextTokens}; every route loads it — move history to archive/ and detail to its owning document`);
+  }
+  const oversized = new Set();
+  for (const [intent, files] of Object.entries(feature.contextRoutes ?? {})) {
+    const existing = files.map((file) => path.join(plansDir, slug, file)).filter((file) => existsSync(file));
+    const total = existing.reduce((sum, file) => sum + estimatedTokens(file), 0);
+    if (total > CONTEXT_BUDGETS.routeTokens) maintenance(`plans/${slug}: the ${intent} route loads ~${total} tokens, over ${CONTEXT_BUDGETS.routeTokens} — route only what answers the intent; the rest stays reachable through hub.mjs search`);
+    for (const file of existing) if (file !== currentContext && estimatedTokens(file) > CONTEXT_BUDGETS.documentTokens) oversized.add(file);
+  }
+  for (const file of oversized) maintenance(`${hubRelative(file)}: ~${estimatedTokens(file)} tokens, over the ${CONTEXT_BUDGETS.documentTokens} a routed document may cost — split it at H2 into topics/`);
+  return findings;
+}
+
+function instructionBudgetFindings() {
+  return instructionRoots()
+    .map((root) => ({ root, file: path.join(root.path, 'AGENTS.md') }))
+    .filter(({ file }) => existsSync(file))
+    .map(({ root, file }) => ({ root, lines: readFileSync(file, 'utf8').replace(/\n$/, '').split('\n').length }))
+    .filter(({ lines }) => lines > CONTEXT_BUDGETS.instructionLines)
+    .map(({ root, lines }) => ({ severity: 'maintenance', message: `${root.label}/AGENTS.md: ${lines} lines load into every session, over ${CONTEXT_BUDGETS.instructionLines} — keep it a map and move procedures into hub documents that routes and search reach` }));
+}
+
+// A /tmp file or an agent scratch directory is gone once its session ends, so a claim citing it
+// has lost its evidence. Placeholders such as `/tmp/<file>` in instructions are not citations.
+const ephemeralEvidence = /(?:\/private)?\/tmp\/[\w.-]+(?:\/[\w.-]+)*\.(?:json|jsonl|log|txt|md|csv|html|png|sql|xlsx)\b|\.superpowers\/[\w./-]+/g;
+
+function ephemeralEvidenceFindings() {
+  const findings = [];
+  for (const area of ['plans', 'context', 'environments', 'memories']) {
+    for (const file of markdownFiles(path.join(hub, area))) {
+      const relative = hubRelative(file);
+      if (retiredDocument(relative) || relative.includes('/.sdd/')) continue;
+      const count = readFileSync(file, 'utf8').match(ephemeralEvidence)?.length ?? 0;
+      if (count) findings.push({ severity: 'metadata', message: `${relative}: ${count} citation(s) of /tmp or .superpowers evidence that no longer exists — copy the evidence into verification/, or cite a hub commit read back with hub.mjs show` });
+    }
+  }
+  return findings;
 }
 
 // A heading followed only by a deeper heading still carries content, so a section counts as empty
@@ -590,6 +696,10 @@ function lint() {
 
   findings.push(...undeclaredAdapterFindings());
   findings.push(...staleEvidenceFindings(evidencePolicy()));
+  findings.push(...historyFindings(hub));
+  for (const slug of featureSlugs()) findings.push(...featureBudgetFindings(slug));
+  findings.push(...instructionBudgetFindings());
+  findings.push(...ephemeralEvidenceFindings());
 
   const order = ['navigation', 'ambiguity', 'metadata', 'maintenance'];
   const sorted = [...findings].sort((left, right) => order.indexOf(left.severity) - order.indexOf(right.severity));
@@ -741,7 +851,22 @@ try {
   else if (command === 'registry') registry(positional[1]);
   else if (command === 'compare') compare(positional[1]);
   else if (command === 'lint') lint();
-  else throw new Error(usage);
+  else if (command === 'checkpoint') checkpoint(hub, { message: option('--message'), automatic: args.includes('--auto') });
+  else if (command === 'history') history(hub, positional[1], { limit: option('--limit'), deletedOnly: args.includes('--deleted') });
+  else if (command === 'show') show(hub, positional[1], positional[2], { page: Number(option('--page') ?? 1), diff: args.includes('--diff'), out: option('--out') });
+  else if (command === 'search' && args.includes('--eval')) {
+    const fixture = option('--eval');
+    await evaluate(hub, fixture && !fixture.startsWith('--') ? path.resolve(fixture) : path.join(hub, '_config', 'retrieval-eval.json'), { useQuestion: args.includes('--raw'), includeAll: args.includes('--all') });
+  } else if (command === 'search') {
+    await search(hub, positional.slice(1).join(' '), {
+      feature: option('--feature'),
+      page: Number(option('--page') ?? 1),
+      perPage: Number(option('--limit') ?? 8),
+      full: args.includes('--full'),
+      includeAll: args.includes('--all'),
+      json: args.includes('--json'),
+    });
+  } else throw new Error(usage);
 } catch (error) {
   fail(error.message);
 }

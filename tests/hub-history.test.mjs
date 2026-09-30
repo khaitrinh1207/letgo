@@ -1,0 +1,145 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { spawnSync } from 'node:child_process';
+
+const cli = path.resolve(import.meta.dirname, '..', 'scripts', 'hub.mjs');
+const identity = {
+  GIT_AUTHOR_NAME: 'letgo-test',
+  GIT_AUTHOR_EMAIL: 'letgo-test@example.invalid',
+  GIT_COMMITTER_NAME: 'letgo-test',
+  GIT_COMMITTER_EMAIL: 'letgo-test@example.invalid',
+};
+
+function hubFixture({ withHistory = true } = {}) {
+  const hub = mkdtempSync(path.join(tmpdir(), 'letgo-history-'));
+  mkdirSync(path.join(hub, 'plans', 'sample-feature'), { recursive: true });
+  writeFileSync(path.join(hub, 'plans', 'sample-feature', 'current-context.md'), '# Current context\n\nFirst state.\n');
+  writeFileSync(path.join(hub, 'plans', 'sample-feature', 'feature.yml'), '{}\n');
+  if (withHistory) spawnSync('git', ['-C', hub, 'init', '--quiet'], { env: { ...process.env, ...identity } });
+  return hub;
+}
+
+function run(hub, ...args) {
+  return spawnSync(process.execPath, [cli, '--hub', hub, ...args], { encoding: 'utf8', env: { ...process.env, ...identity } });
+}
+
+const commitCount = (hub) => Number(spawnSync('git', ['-C', hub, 'rev-list', '--count', 'HEAD'], { encoding: 'utf8' }).stdout.trim() || 0);
+const jwtExpiringAt = (epochSeconds) => ['eyJhbGciOiJIUzI1NiJ9', Buffer.from(JSON.stringify({ sub: 'fixture-user', exp: epochSeconds })).toString('base64url'), 'c2lnbmF0dXJlLXNpZ25hdHVyZQ'].join('.');
+
+test('checkpoint commits every hub change and is a no-op when nothing changed', () => {
+  const hub = hubFixture();
+  const first = run(hub, 'checkpoint');
+  assert.equal(first.status, 0, first.stderr);
+  assert.match(first.stdout, /checkpoint: 2 file\(s\) in plans\/sample-feature/);
+  assert.equal(commitCount(hub), 1);
+  const second = run(hub, 'checkpoint');
+  assert.equal(second.status, 0, second.stderr);
+  assert.match(second.stdout, /Nothing to checkpoint/);
+  assert.equal(commitCount(hub), 1);
+});
+
+test('checkpoint --auto stays silent and succeeds on a hub without history', () => {
+  const hub = hubFixture({ withHistory: false });
+  const result = run(hub, 'checkpoint', '--auto');
+  assert.equal(result.status, 0);
+  assert.equal(result.stdout, '');
+  assert.equal(result.stderr, '');
+});
+
+test('checkpoint refuses live secrets, records why, and leaves nothing staged', () => {
+  const hub = hubFixture();
+  const future = Math.floor(Date.now() / 1000) + 86_400;
+  writeFileSync(path.join(hub, 'plans', 'sample-feature', 'notes.md'), `token ${jwtExpiringAt(future)}\nmongodb://admin:hunter2secret@10.0.0.1:27017\n`);
+  const result = run(hub, 'checkpoint');
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /notes\.md:1 live JWT/);
+  assert.match(result.stderr, /notes\.md:2 connection string with a password/);
+  assert.equal(commitCount(hub), 0);
+  assert.equal(spawnSync('git', ['-C', hub, 'diff', '--cached', '--name-only'], { encoding: 'utf8' }).stdout, '');
+  assert.ok(existsSync(path.join(hub, '.git', 'letgo-checkpoint-blocked.json')));
+  assert.match(run(hub, 'lint').stdout, /checkpoint has been refusing since .* 2 secret-shaped value/);
+
+  const automatic = run(hub, 'checkpoint', '--auto');
+  assert.equal(automatic.status, 0);
+  assert.equal(automatic.stderr, '');
+});
+
+test('checkpoint accepts expired tokens and placeholder passwords', () => {
+  const hub = hubFixture();
+  const past = Math.floor(Date.now() / 1000) - 86_400;
+  writeFileSync(path.join(hub, 'plans', 'sample-feature', 'notes.md'), `old ${jwtExpiringAt(past)}\nmongodb://admin:<pwd>@10.0.0.1\nmongodb://admin:***@10.0.0.2\npostgres://app:\${DB_PASSWORD}@db\n`);
+  const result = run(hub, 'checkpoint', '--message', 'Record the bench notes');
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Record the bench notes/);
+  assert.equal(commitCount(hub), 1);
+});
+
+test('history lists commits for a feature or a file, and --deleted lists removals', () => {
+  const hub = hubFixture();
+  run(hub, 'checkpoint', '--message', 'First state');
+  writeFileSync(path.join(hub, 'plans', 'sample-feature', 'current-context.md'), '# Current context\n\nSecond state.\n');
+  run(hub, 'checkpoint', '--message', 'Second state');
+  rmSync(path.join(hub, 'plans', 'sample-feature', 'feature.yml'));
+  run(hub, 'checkpoint', '--message', 'Drop the manifest');
+
+  const byFile = run(hub, 'history', 'plans/sample-feature/current-context.md');
+  assert.equal(byFile.status, 0, byFile.stderr);
+  assert.match(byFile.stdout, /Second state[\s\S]*First state/);
+  assert.doesNotMatch(byFile.stdout, /Drop the manifest/);
+
+  const byRepositoryPath = run(hub, 'history', '.agents/plans/sample-feature/current-context.md');
+  assert.match(byRepositoryPath.stdout, /Second state/);
+
+  const deleted = run(hub, 'history', 'plans/sample-feature', '--deleted');
+  assert.match(deleted.stdout, /Drop the manifest/);
+  assert.match(deleted.stdout, /D\s+plans\/sample-feature\/feature\.yml/);
+  assert.doesNotMatch(deleted.stdout, /Second state/);
+});
+
+test('show reads an earlier version with line numbers, resolves deleted files, pages and exports', () => {
+  const hub = hubFixture();
+  run(hub, 'checkpoint', '--message', 'First state');
+  const firstHash = spawnSync('git', ['-C', hub, 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+  writeFileSync(path.join(hub, 'plans', 'sample-feature', 'current-context.md'), `# Current context\n\n${Array.from({ length: 700 }, (_, index) => `line ${index + 1}`).join('\n')}\n`);
+  run(hub, 'checkpoint', '--message', 'Long state');
+  rmSync(path.join(hub, 'plans', 'sample-feature', 'current-context.md'));
+  run(hub, 'checkpoint', '--message', 'Remove the context');
+  const removalHash = spawnSync('git', ['-C', hub, 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+
+  const earlier = run(hub, 'show', firstHash, 'plans/sample-feature/current-context.md');
+  assert.equal(earlier.status, 0, earlier.stderr);
+  assert.match(earlier.stdout, /^\s+3\tFirst state\.$/m);
+
+  const deletedVersion = run(hub, 'show', removalHash, 'plans/sample-feature/current-context.md');
+  assert.equal(deletedVersion.status, 0, deletedVersion.stderr);
+  assert.match(deletedVersion.stdout, /deleted in .*showing the version just before it/);
+  assert.match(deletedVersion.stdout, /page 1\/3/);
+  assert.match(deletedVersion.stdout, /next page: .*--page 2/);
+  const lastPage = run(hub, 'show', removalHash, 'plans/sample-feature/current-context.md', '--page', '3');
+  assert.match(lastPage.stdout, /line 700$/m);
+
+  const summary = run(hub, 'show', removalHash);
+  assert.match(summary.stdout, /Remove the context/);
+  assert.match(summary.stdout, /D\s+plans\/sample-feature\/current-context\.md/);
+
+  const exported = path.join(hub, '..', `${path.basename(hub)}-export.md`);
+  const out = run(hub, 'show', firstHash, 'plans/sample-feature/current-context.md', '--out', exported);
+  assert.equal(out.status, 0, out.stderr);
+  assert.equal(readFileSync(exported, 'utf8'), '# Current context\n\nFirst state.\n');
+
+  const unknown = run(hub, 'show', 'deadbeef', 'plans/sample-feature/current-context.md');
+  assert.equal(unknown.status, 1);
+  assert.match(unknown.stderr, /not a commit in the hub history/);
+});
+
+test('doctor accepts the hub history entries at the top level', () => {
+  const hub = hubFixture();
+  writeFileSync(path.join(hub, '.gitignore'), 'plugins/\n');
+  writeFileSync(path.join(hub, '.ignore'), '**/*.jsonl\n');
+  rmSync(path.join(hub, 'plans', 'sample-feature'), { recursive: true });
+  const result = run(hub, 'doctor');
+  assert.equal(result.status, 0, result.stderr);
+});

@@ -19,6 +19,19 @@ bare `[REPO]` labels are reported once per document; `graph build` counts archiv
 apart from live ones; and `sync-agents` reports drift on a dry run exactly where `--write` refuses,
 with `mcpTargets` keeping a hand-managed runtime out of its writes.
 
+History and retrieval are locked the same way: `checkpoint` commits and is a no-op when clean, stays
+silent on a hub without git in `--auto`, refuses a live JWT or a credentialed connection string while
+accepting expired tokens and placeholders, and records the refusal for `lint`; `history` lists commits
+for a file, a feature and deletions; `show` pages numbered content, resolves a file deleted by the
+named commit to its last version, and exports exact bytes. `search` ranks documents and prints the
+best section with its line range, treats `etl-worker`, `D44:` and `NOT` as plain terms, folds
+diacritics including the Vietnamese d with stroke, matches camelCase identifiers by their words, keeps
+archive and skill references out unless `--all`, pages under a 20 KB budget, and `--eval` scores by
+answer content. `lint` reports routes, routed documents, `current-context.md`, summaries and
+`AGENTS.md` past their budgets and evidence cited under `/tmp`; a vendored repository inside the hub
+is not hub context; `doctor` requires a `summary`, accepts `AGENTS.md` alone for Claude Code, and
+reports a `CLAUDE.md` that does not forward to `AGENTS.md` or hides a repository's `AGENTS.md`.
+
 `selfcheck.mjs` checks the skill against itself rather than against a hub: the frontmatter carries
 only the portable subset, every mandatory feature document has a template, no file hard-codes a
 machine path, every configuration key has a reader, and prose and shipped tools name each other. It

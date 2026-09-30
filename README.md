@@ -22,8 +22,9 @@ It establishes conventions. It never implements features and never runs agent lo
 ├── docs/              registry + adapters for documents that live elsewhere
 ├── plans/_tools/      lint-plans.mjs, a shim that forwards to hub.mjs doctor
 ├── plans/_snapshots/  manifests of snapshots whose payload is stored outside the hub
-├── _tools/            portable CLI: hub.mjs, graph.mjs, scaffold.mjs, sync-agents.mjs,
-│                      sync-skill-bridges.mjs, and .checksums.json guarding them
+├── _tools/            portable CLI: hub.mjs (with history.mjs and search.mjs), graph.mjs,
+│                      scaffold.mjs, sync-agents.mjs, sync-skill-bridges.mjs, and
+│                      .checksums.json guarding them
 └── _config/           repositories, environments, adapters, skill-bridge targets
 ```
 
@@ -58,6 +59,17 @@ linter.
 node .agents/_tools/hub.mjs lint
 ```
 
+**Find by content, read any earlier version.** `search` ranks every hub document with BM25 and prints
+the best sections with line ranges; `checkpoint` commits the hub to its own git history (run it from
+an end-of-turn hook), and `history` / `show` read any earlier state back without raw git commands.
+
+```bash
+node .agents/_tools/hub.mjs search "deploy order export organizing reporting"
+node .agents/_tools/hub.mjs checkpoint --message "Record the export deploy order"
+node .agents/_tools/hub.mjs history plans/<feature>/current-context.md
+node .agents/_tools/hub.mjs show <hash> plans/<feature>/current-context.md
+```
+
 ## Install
 
 Copy this directory to wherever your agent runtime discovers skills — for Claude Code that is
@@ -77,8 +89,9 @@ already exists.
 
 ## Requirements
 
-**Node 20.11 or newer.** The tools use `import.meta.dirname`, added in 20.11. No npm packages, no
-install step — everything imports from the Node standard library only.
+**Node 20.11 or newer** (`import.meta.dirname`); `search` needs **22.13 or newer**, because it uses the
+built-in `node:sqlite` full-text engine. No npm packages, no install step — everything imports from
+the Node standard library only. `checkpoint`, `history` and `show` need `git` on the PATH.
 
 ## What it assumes about your process
 
@@ -99,6 +112,7 @@ node --test <skill>/tests/*.test.mjs
 node <skill>/scripts/selfcheck.mjs      # the skill checked against itself
 node <hub>/_tools/hub.mjs doctor        # manifests, routes, runtimes, tool checksums
 node <hub>/_tools/hub.mjs lint          # knowledge-base health, reported not repaired
+node <hub>/_tools/hub.mjs search --eval # retrieval quality against _config/retrieval-eval.json
 node <hub>/_tools/sync-skill-bridges.mjs   # add --write to create the bridges
 ```
 
