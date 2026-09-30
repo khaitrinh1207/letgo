@@ -1,0 +1,123 @@
+#!/usr/bin/env node
+
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, symlinkSync, unlinkSync } from 'node:fs';
+import path from 'node:path';
+
+const args = process.argv.slice(2);
+const option = (name) => {
+  const index = args.indexOf(name);
+  return index >= 0 ? args[index + 1] : undefined;
+};
+const options = (name) => args.flatMap((entry, index) => (entry === name ? [args[index + 1]] : []));
+const shouldWrite = args.includes('--write');
+
+function stop(message) {
+  console.error(message);
+  process.exit(1);
+}
+
+// A `skills` directory alone does not identify a hub — a runtime's own ~/.agents has one too, and a
+// worktree outside the workspace walks past it. Same markers hub.mjs uses, so both tools agree on
+// what a hub is.
+const looksLikeHub = (candidate) => ['_config/project.json', 'plans', '_tools/hub.mjs']
+  .some((marker) => existsSync(path.join(candidate, marker)));
+
+function locateHub(start) {
+  let directory = path.resolve(start);
+  for (;;) {
+    const candidate = path.join(directory, '.agents');
+    if (existsSync(candidate) && looksLikeHub(candidate)) return realpathSync(candidate);
+    const parent = path.dirname(directory);
+    if (parent === directory) return undefined;
+    directory = parent;
+  }
+}
+
+const hubOption = option('--hub');
+const hub = hubOption ? realpathSync(path.resolve(hubOption)) : locateHub(process.cwd());
+if (!hub) stop(`No .agents hub found at or above ${process.cwd()}`);
+const workspace = path.resolve(option('--workspace') ?? path.dirname(hub));
+const configPath = path.resolve(option('--config') ?? path.join(hub, '_config', 'project.json'));
+
+if (!existsSync(configPath)) stop(`Project config not found: ${configPath}`);
+const config = JSON.parse(readFileSync(configPath, 'utf8'));
+const canonical = path.resolve(hub, config.skillBridges?.canonical?.replace(/^\.agents\//, '') ?? 'skills');
+if (!existsSync(canonical)) stop(`Canonical skill directory not found: ${canonical}`);
+
+const skills = readdirSync(canonical, { withFileTypes: true })
+  .filter((entry) => entry.isDirectory() && existsSync(path.join(canonical, entry.name, 'SKILL.md')))
+  .map((entry) => entry.name)
+  .sort();
+
+for (const globalRootValue of options('--global-skill-root')) {
+  const globalRoot = path.resolve(globalRootValue);
+  for (const skill of skills) {
+    if (existsSync(path.join(globalRoot, skill))) stop(`skill id collision: ${skill} exists in project and ${globalRoot}`);
+  }
+}
+
+const roots = [
+  { label: 'workspace', path: workspace },
+  ...(config.repositories ?? []).map((repository) => ({ label: repository.path, path: path.resolve(workspace, repository.path) })),
+];
+const knownRuntimes = {
+  claude: { directory: '.claude', bridgesWholeDirectory: false },
+  codex: { directory: '.codex', bridgesWholeDirectory: false },
+  cursor: { directory: '.cursor', bridgesWholeDirectory: false },
+  opencode: { directory: '.opencode', bridgesWholeDirectory: true },
+};
+const runtimeTargets = (config.skillBridges?.targets ?? ['claude', 'codex']).map((label) => {
+  const runtime = knownRuntimes[label];
+  if (!runtime) stop(`unknown skill bridge target: ${label}`);
+  return { label, ...runtime };
+});
+const operations = [];
+
+// existsSync resolves the link, so a bridge whose target was moved away reads as absent and the
+// create then fails with EEXIST. lstat distinguishes absent, dangling, and correctly linked.
+function inspect({ root, runtime, skill, target, source }) {
+  const entry = lstatSync(target, { throwIfNoEntry: false });
+  if (!entry) return { state: 'create', root, runtime, skill, target, source };
+  if (!entry.isSymbolicLink()) stop(`bridge target is user-owned and will not be overwritten: ${target}`);
+  const resolved = path.resolve(path.dirname(target), readlinkSync(target));
+  if (!existsSync(resolved)) return { state: 'repair', root, runtime, skill, target, source };
+  if (realpathSync(resolved) !== realpathSync(source)) stop(`bridge points to a different source: ${target} -> ${resolved}`);
+  return { state: 'noop', root, runtime, skill, target, source };
+}
+
+for (const root of roots) {
+  for (const runtime of runtimeTargets) {
+    const skillsDirectory = path.join(root.path, runtime.directory, 'skills');
+    if (runtime.bridgesWholeDirectory) {
+      operations.push(inspect({ root: root.label, runtime: runtime.label, skill: '(all skills)', target: skillsDirectory, source: canonical }));
+      continue;
+    }
+    for (const skill of skills) {
+      operations.push(inspect({ root: root.label, runtime: runtime.label, skill, target: path.join(skillsDirectory, skill), source: path.join(canonical, skill) }));
+    }
+  }
+}
+
+const labels = { create: 'plan', repair: 'repair', noop: 'noop' };
+for (const operation of operations) {
+  console.log(`[${labels[operation.state]}] ${operation.root} ${operation.runtime} ${operation.skill}`);
+  if (!shouldWrite || operation.state === 'noop') continue;
+  // unlink, not rm: rmSync resolves the link first, so a dangling one looks absent and is skipped
+  // without error, leaving the path occupied and the symlink that follows failing with EEXIST.
+  if (operation.state === 'repair') unlinkSync(operation.target);
+  mkdirSync(path.dirname(operation.target), { recursive: true });
+  // The relative target must be computed between two paths in the same frame of reference: the hub
+  // is already resolved, so resolving the link's directory too keeps /tmp -> /private/tmp from
+  // producing a link that climbs out of the filesystem.
+  const linkDirectory = realpathSync(path.dirname(operation.target));
+  try {
+    symlinkSync(path.relative(linkDirectory, operation.source), operation.target, 'junction');
+  } catch (error) {
+    if (error.code !== 'EPERM') throw error;
+    stop(`Cannot create ${operation.target}: this platform refuses symlinks to unprivileged processes. On Windows, enable Developer Mode or run as administrator. Bridges are never replaced by copies — a copied skill drifts from its source silently.`);
+  }
+}
+
+const pending = operations.filter((entry) => entry.state !== 'noop').length;
+console.log(`${shouldWrite ? 'Applied' : 'Dry run'}: ${pending} bridge(s)`);
+if (!shouldWrite && pending > 0) process.exitCode = 2;

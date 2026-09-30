@@ -1,0 +1,37 @@
+# {{REPO_NAME}} context
+
+Stable, evidence-backed context for agents working in `{{REPO_NAME}}`. Read only the sections
+needed for the current task; feature state belongs in `plans/`, not here.
+
+What makes a fact belong here: it is true of the repository regardless of which feature is being
+worked on, and it would otherwise be re-derived by every agent that arrives. Anything that changes
+when a feature ships belongs in that feature's folder instead.
+
+## Purpose
+
+What this repository is responsible for, and what it deliberately is not. Name the consumers.
+
+## Architecture entry points
+
+The three or four files a newcomer should open first, each with one line on what it decides. Not a
+directory listing — a reader can run `ls`. Cite paths so they stay checkable.
+
+## Local development
+
+The exact commands to install, build, and run, including the runtime version this repository pins
+and where that pin is declared. State what must already be running for a local start to succeed.
+
+## Quality commands
+
+Test, lint, and type-check commands as they are actually invoked here, plus what each one does
+*not* cover. A command that checks nothing is worse than no command, so say when that is the case.
+
+## Operational constraints
+
+Limits that shape design rather than style: timeouts, connection budgets, batch sizes, anything
+enforced elsewhere that code here has to respect. Cite where each is enforced.
+
+## References
+
+Sibling repositories, API contracts consumed or published, and the documents that own the rules
+this repository implements. Cite documents by registry id, never by filename.

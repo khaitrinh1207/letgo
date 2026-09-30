@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "workspace": "{{PROJECT_NAME}}",
+  "repositories": [{{REPOS_JSON}}],
+  "environments": [],
+  "topLevelExtensions": [],
+  "documentAdapters": [],
+  "documentTypes": {
+    "featureDocuments": []
+  },
+  "evidenceFreshness": {
+    "measurementDays": 30,
+    "infrastructureDays": 90,
+    "documentDays": 180,
+    "infrastructureDocuments": ["environments/infrastructure.md"]
+  },
+  "skillBridges": {
+    "canonical": ".agents/skills",
+    "targets": []
+  }
+}

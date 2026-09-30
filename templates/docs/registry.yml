@@ -1,0 +1,39 @@
+version: 1
+
+# The registry points at documents; it does not store them. A specification that lives on a wiki or
+# a document site is re-fetched through its adapter, so the copy an agent reads is never the record.
+#
+# Cite an entry by `id`, never by filename. A version bump changes `locator`, and every reference
+# written as a filename breaks the day the source moves from v2.5 to v2.6.
+#
+# Entry fields:
+#   id          stable slug, the only thing prose is allowed to cite
+#   title       human title as the source names it
+#   covers      what questions this document answers, in prose
+#   provider    where it lives: sharepoint | confluence | local | url
+#   locator     path or URL within that provider
+#   revision    the version last read, as the source labels it
+#   checkedAt   YYYY-MM-DD the content was last read — evidence, not a formality
+#   refreshEvery  days before `checkedAt` is treated as expired (default 180)
+#   authority   official | primary | secondary | community | unknown
+#   adapter     id of the reader in _config/project.json → documentAdapters
+#
+# `authority` records how far a claim can lean on this document. `official` is the specification the
+# business signed; `secondary` is someone's summary of it. A rule that only a `secondary` source
+# supports is not settled, however confidently the summary is written.
+
+documents: []
+
+# documents:
+#   - id: dossier-lifecycle
+#     title: Dossier lifecycle specification
+#     covers: |
+#       Status transitions, who may move a dossier between them, and which transitions are
+#       reversible. The authority for any question about what a status means.
+#     provider: sharepoint
+#     locator: specs/2. Requirement/Dossier lifecycle v2.6.docx
+#     revision: v2.6
+#     checkedAt: 2026-01-15
+#     refreshEvery: 180
+#     authority: official
+#     adapter: sharepoint
