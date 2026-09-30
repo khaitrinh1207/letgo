@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { compact, storageFindings } from './compaction.mjs';
 import { checkpoint, history, historyFindings, show } from './history.mjs';
 import { evaluate, search } from './search.mjs';
 
@@ -28,8 +29,9 @@ const usage = `Usage: hub.mjs [--hub PATH] <command>
   search --eval [FILE] [--raw]
                           Score search against a fixture (default _config/retrieval-eval.json):
                           recall@k, MRR, latency, output size, misses. --raw uses question text.
-  route <feature> --intent <resume|business|implementation|release|operations>
-                          Print the documents that answer that intent, one per line.
+  route <feature> --intent <resume|business|implementation|release|operations> [--json]
+                          Print the documents that answer that intent, one per line. --json adds
+                          each document's estimated tokens and the feature documents outside it.
   status <feature> [--json]
                           Lifecycle and per-environment delivery state. --json adds the
                           evidence the text form omits: MR ids, commits, observedAt.
@@ -57,6 +59,10 @@ const usage = `Usage: hub.mjs [--hub PATH] <command>
                           Read a file as it was at a commit, with line numbers and paging. A file
                           deleted by that commit resolves to its last version. Without a path,
                           summarise the commit; --diff prints the change; --out exports it.
+  compact <feature> [--apply]
+                          List raw verification output (logs, JSON, CSV, text, screenshots) older
+                          than 14 days; --apply commits it, removes it from the working tree and
+                          indexes the commit in verification/raw-index.md. Scripts stay.
 
 Hub selection is fail-closed: --hub, else the hub this tool was installed into, else the
 nearest .agents above the working directory. It never guesses when none of those resolve.`;
@@ -144,7 +150,22 @@ function route(slug) {
   if (!intent) throw new Error('route requires --intent <resume|business|implementation|release|operations>');
   const files = readFeature(slug).contextRoutes?.[intent];
   if (!Array.isArray(files)) throw new Error(`Unknown or undeclared context intent: ${intent}`);
-  for (const file of files) console.log(`plans/${slug}/${file}`);
+  if (args.includes('--json')) console.log(JSON.stringify(routeInventory({ slug, intent, files }), null, 2));
+  else for (const file of files) console.log(`plans/${slug}/${file}`);
+}
+
+// A route is deliberately partial, so a reader deciding whether it has the full picture needs to
+// see what the route left out and what reading it costs.
+function routeInventory({ slug, intent, files }) {
+  const describe = (relative) => ({ path: relative, tokens: estimatedTokens(path.join(hub, relative)) });
+  const routed = files.map((file) => `plans/${slug}/${file}`);
+  const documents = routed.filter((relative) => existsSync(path.join(hub, relative))).map(describe);
+  const outOfRoute = markdownFiles(path.join(plansDir, slug))
+    .map(hubRelative)
+    .filter((relative) => !routed.includes(relative) && !relative.includes('/archive/') && !relative.includes('/.sdd/'))
+    .sort()
+    .map(describe);
+  return { feature: slug, intent, documents, totalTokens: documents.reduce((sum, document) => sum + document.tokens, 0), outOfRoute };
 }
 
 function status(slug) {
@@ -663,8 +684,9 @@ function lint() {
       degrees.set(edge.from, (degrees.get(edge.from) ?? 0) + 1);
       degrees.set(edge.to, (degrees.get(edge.to) ?? 0) + 1);
     }
+    // `verification/raw-index.md` is reached by its conventional path, which `compact` writes.
     for (const [id, degree] of degrees) {
-      if (degree > 0 || routed.has(id) || id.startsWith('skills/') || retiredDocument(id)) continue;
+      if (degree > 0 || routed.has(id) || id.startsWith('skills/') || retiredDocument(id) || id.endsWith('/verification/raw-index')) continue;
       findings.push({ severity: 'maintenance', message: `${id}.md is an orphan: no route reaches it and no document links to it` });
     }
   }
@@ -700,6 +722,7 @@ function lint() {
   for (const slug of featureSlugs()) findings.push(...featureBudgetFindings(slug));
   findings.push(...instructionBudgetFindings());
   findings.push(...ephemeralEvidenceFindings());
+  findings.push(...storageFindings(hub, featureSlugs()));
 
   const order = ['navigation', 'ambiguity', 'metadata', 'maintenance'];
   const sorted = [...findings].sort((left, right) => order.indexOf(left.severity) - order.indexOf(right.severity));
@@ -854,6 +877,7 @@ try {
   else if (command === 'checkpoint') checkpoint(hub, { message: option('--message'), automatic: args.includes('--auto') });
   else if (command === 'history') history(hub, positional[1], { limit: option('--limit'), deletedOnly: args.includes('--deleted') });
   else if (command === 'show') show(hub, positional[1], positional[2], { page: Number(option('--page') ?? 1), diff: args.includes('--diff'), out: option('--out') });
+  else if (command === 'compact') compact(hub, positional[1], { apply: args.includes('--apply') });
   else if (command === 'search' && args.includes('--eval')) {
     const fixture = option('--eval');
     await evaluate(hub, fixture && !fixture.startsWith('--') ? path.resolve(fixture) : path.join(hub, '_config', 'retrieval-eval.json'), { useQuestion: args.includes('--raw'), includeAll: args.includes('--all') });

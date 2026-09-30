@@ -1,0 +1,115 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { spawnSync } from 'node:child_process';
+
+const scripts = path.resolve(import.meta.dirname, '..', 'scripts');
+const identity = {
+  GIT_AUTHOR_NAME: 'letgo-test',
+  GIT_AUTHOR_EMAIL: 'letgo-test@example.invalid',
+  GIT_COMMITTER_NAME: 'letgo-test',
+  GIT_COMMITTER_EMAIL: 'letgo-test@example.invalid',
+};
+const run = (hub, ...args) => spawnSync(process.execPath, [path.join(scripts, 'hub.mjs'), '--hub', hub, ...args], { encoding: 'utf8', env: { ...process.env, ...identity } });
+const buildGraph = (hub) => spawnSync(process.execPath, [path.join(scripts, 'graph.mjs'), 'build', '--hub', hub], { encoding: 'utf8' });
+const DAY_MS = 86_400_000;
+
+function write(hub, relative, content, { ageDays = 0 } = {}) {
+  const file = path.join(hub, relative);
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, content);
+  if (ageDays) {
+    const when = new Date(Date.now() - ageDays * DAY_MS);
+    utimesSync(file, when, when);
+  }
+}
+
+function hubFixture({ withHistory = true } = {}) {
+  const hub = path.join(mkdtempSync(path.join(tmpdir(), 'letgo-compaction-')), '.agents');
+  const plan = 'plans/sample-feature';
+  write(hub, `${plan}/current-context.md`, '# Current context\n\nWork continues.\n');
+  write(hub, `${plan}/implementation-map.md`, '# Implementation map\n\nCode lives in api/.\n');
+  write(hub, `${plan}/topics/sizing.md`, '# Sizing\n\nNotes.\n');
+  write(hub, `${plan}/archive/old-round.md`, '# Old round\n');
+  const feature = { schemaVersion: 1, id: 'sample-feature', title: 'Sample', lifecycle: 'active', summary: 'Example state.', contextRoutes: { resume: ['current-context.md'], implementation: ['current-context.md', 'implementation-map.md'] }, repositories: [], deliverables: [], artifacts: {} };
+  write(hub, `${plan}/feature.yml`, JSON.stringify(feature, null, 2));
+  if (withHistory) spawnSync('git', ['-C', hub, 'init', '--quiet']);
+  return hub;
+}
+
+test('route --json gives each routed document its size and lists the feature documents outside the route', () => {
+  const hub = hubFixture();
+  const result = run(hub, 'route', 'sample-feature', '--intent', 'implementation', '--json');
+  assert.equal(result.status, 0, result.stderr);
+  const routed = JSON.parse(result.stdout);
+  assert.deepEqual(routed.documents.map((document) => document.path), ['plans/sample-feature/current-context.md', 'plans/sample-feature/implementation-map.md']);
+  assert.ok(routed.documents.every((document) => document.tokens > 0));
+  assert.equal(routed.totalTokens, routed.documents.reduce((sum, document) => sum + document.tokens, 0));
+  assert.deepEqual(routed.outOfRoute.map((document) => document.path), ['plans/sample-feature/topics/sizing.md']);
+  assert.equal(run(hub, 'route', 'sample-feature', '--intent', 'implementation').stdout, 'plans/sample-feature/current-context.md\nplans/sample-feature/implementation-map.md\n');
+});
+
+test('compact without --apply lists only raw verification data past 14 days and changes nothing', () => {
+  const hub = hubFixture();
+  write(hub, 'plans/sample-feature/verification/run-1.json', '{"rows":1}\n', { ageDays: 20 });
+  write(hub, 'plans/sample-feature/verification/fresh.json', '{"rows":2}\n', { ageDays: 3 });
+  write(hub, 'plans/sample-feature/verification/report.md', '# Report\n', { ageDays: 40 });
+  write(hub, 'plans/sample-feature/verification/rerun-bench.mjs', 'console.log(1);\n', { ageDays: 40 });
+  write(hub, 'plans/sample-feature/verification/seeder/body.xml', '<a/>\n', { ageDays: 40 });
+  const result = run(hub, 'compact', 'sample-feature');
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /verification\/run-1\.json/);
+  assert.doesNotMatch(result.stdout, /fresh\.json|report\.md/);
+  assert.doesNotMatch(result.stdout, /rerun-bench\.mjs|body\.xml/, 'scripts and fixtures reproduce the evidence, so they stay');
+  assert.match(result.stdout, /--apply/);
+  assert.ok(existsSync(path.join(hub, 'plans/sample-feature/verification/run-1.json')));
+});
+
+test('compact --apply commits the raw files, removes them, and indexes the commit that still holds them', () => {
+  const hub = hubFixture();
+  const raw = '{"rows":[1,2,3]}\n';
+  write(hub, 'plans/sample-feature/verification/runs/run-1.json', raw, { ageDays: 30 });
+  const result = run(hub, 'compact', 'sample-feature', '--apply');
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(existsSync(path.join(hub, 'plans/sample-feature/verification/runs/run-1.json')), false);
+  const index = readFileSync(path.join(hub, 'plans/sample-feature/verification/raw-index.md'), 'utf8');
+  const commit = index.match(/hub\.mjs show ([0-9a-f]{7,}) /)?.[1];
+  assert.ok(commit, index);
+  assert.match(index, /runs\/run-1\.json/);
+  const exported = path.join(path.dirname(hub), 'restored.json');
+  assert.equal(run(hub, 'show', commit, 'plans/sample-feature/verification/runs/run-1.json', '--out', exported).status, 0);
+  assert.equal(readFileSync(exported, 'utf8'), raw);
+  assert.equal(spawnSync('git', ['-C', hub, 'status', '--porcelain'], { encoding: 'utf8' }).stdout, '');
+  buildGraph(hub);
+  assert.doesNotMatch(run(hub, 'lint').stdout, /raw-index\.md is an orphan/, 'the index is found by its conventional path');
+});
+
+test('compact --apply refuses on a hub without history and deletes nothing', () => {
+  const hub = hubFixture({ withHistory: false });
+  write(hub, 'plans/sample-feature/verification/run-1.json', '{}\n', { ageDays: 30 });
+  const result = run(hub, 'compact', 'sample-feature', '--apply');
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /no history/);
+  assert.ok(existsSync(path.join(hub, 'plans/sample-feature/verification/run-1.json')));
+});
+
+test('lint reports raw verification data past 14 days and run scratch left behind', () => {
+  const hub = hubFixture();
+  write(hub, 'plans/sample-feature/verification/run-1.log', 'raw\n', { ageDays: 20 });
+  write(hub, 'plans/sample-feature/work/01-demo/.sdd/progress.md', '# Ledger\n', { ageDays: 20 });
+  write(hub, 'plans/sample-feature/work/02-live/.sdd/progress.md', '# Ledger\n', { ageDays: 1 });
+  buildGraph(hub);
+  const output = run(hub, 'lint').stdout;
+  assert.match(output, /plans\/sample-feature\/verification: 1 raw file\(s\).*hub\.mjs compact sample-feature --apply/);
+  assert.match(output, /plans\/sample-feature\/work\/01-demo\/\.sdd: run scratch untouched for 20 days/);
+  assert.doesNotMatch(output, /02-live\/\.sdd/, 'live run scratch is neither stale nor hub context');
+});
+
+test('lint reports a hub larger than its storage budget', () => {
+  const hub = hubFixture();
+  write(hub, 'plans/sample-feature/verification/big.bin', Buffer.alloc(21 * 1024 * 1024));
+  buildGraph(hub);
+  assert.match(run(hub, 'lint').stdout, /hub holds \d+ MB .*over 20 MB/);
+});

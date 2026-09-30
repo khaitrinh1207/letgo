@@ -134,6 +134,7 @@ const installedTools = [
   ['lint-plans.mjs', 'plans/_tools/lint-plans.mjs'],
   ['graph.mjs', '_tools/graph.mjs'],
   ['hub.mjs', '_tools/hub.mjs'],
+  ['compaction.mjs', '_tools/compaction.mjs'],
   ['history.mjs', '_tools/history.mjs'],
   ['search.mjs', '_tools/search.mjs'],
   ['scaffold.mjs', '_tools/scaffold.mjs'],

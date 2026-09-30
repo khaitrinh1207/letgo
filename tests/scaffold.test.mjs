@@ -53,6 +53,20 @@ test('the scaffolded instructions teach an agent to read by route and to write b
   }
 });
 
+// Search returns single sections, and lint reports budgets; the contract must say how to write for
+// the first and what to do about the second, or a fresh hub gets the tools without the rules.
+test('the plans contract covers retrieval-friendly writing, compaction and failed approaches', () => {
+  const workspace = mkdtempSync(path.join(tmpdir(), 'letgo-contract-'));
+  assert.equal(runScaffold(workspace).status, 0);
+
+  const contract = readFileSync(path.join(workspace, '.agents', 'plans', '_INSTRUCTION.md'), 'utf8');
+  assert.match(contract, /^## Writing for retrieval$/m);
+  assert.match(contract, /^## Compaction$/m);
+  assert.match(contract, /Failed approaches/);
+  assert.match(contract, /\/tmp\//, 'the contract must forbid evidence on ephemeral paths');
+  assert.match(contract, /\.sdd\//, 'the contract must say where run scratch lives');
+});
+
 // Every runtime in use reads AGENTS.md, Claude Code natively since v2.1.277. A CLAUDE.md written
 // beside it would make Claude Code read that file instead, so scaffold writes none.
 test('AGENTS.md is the only entry file, at the root and in each repository', () => {
