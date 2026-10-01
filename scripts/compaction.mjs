@@ -11,7 +11,7 @@ const RAW_AGE_DAYS = 14;
 // how the evidence is reproduced.
 const RAW_DATA_EXTENSIONS = new Set(['.json', '.jsonl', '.ndjson', '.log', '.txt', '.csv', '.tsv', '.out', '.err', '.exit', '.har', '.png', '.jpg', '.jpeg', '.gif', '.webp']);
 const SCRATCH_AGE_DAYS = 14;
-const HUB_BUDGET_MEGABYTES = 20;
+const DEFAULT_HUB_BUDGET_MEGABYTES = 20;
 const DAY_MS = 86_400_000;
 const MEGABYTE = 1024 * 1024;
 const GIT_OPTIONS = ['-c', 'core.quotePath=false'];
@@ -147,6 +147,13 @@ function staleScratchDirectories(hub) {
   return found;
 }
 
+// The owner sets the hub's storage budget in `_config/project.json` → `budgets.hubMegabytes`.
+function hubBudgetMegabytes(hub) {
+  const config = path.join(hub, '_config', 'project.json');
+  if (!existsSync(config)) return DEFAULT_HUB_BUDGET_MEGABYTES;
+  return Number(JSON.parse(readFileSync(config, 'utf8')).budgets?.hubMegabytes) || DEFAULT_HUB_BUDGET_MEGABYTES;
+}
+
 export function storageFindings(hub, slugs) {
   const findings = [];
   const maintenance = (message) => findings.push({ severity: 'maintenance', message });
@@ -160,8 +167,9 @@ export function storageFindings(hub, slugs) {
     maintenance(`${scratch.relative}: run scratch untouched for ${scratch.days} days — move its task reports and rulings next to plan.md, then delete .sdd/`);
   }
   const hubBytes = filesUnder(hub).reduce((sum, file) => sum + statSync(file).size, 0);
-  if (hubBytes > HUB_BUDGET_MEGABYTES * MEGABYTE) {
-    maintenance(`the hub holds ${megabytes(hubBytes)} MB of files outside .git, over ${HUB_BUDGET_MEGABYTES} MB — compact raw verification data, archive finished work, and prune only with owner approval`);
+  const budget = hubBudgetMegabytes(hub);
+  if (hubBytes > budget * MEGABYTE) {
+    maintenance(`the hub holds ${megabytes(hubBytes)} MB of files outside .git, over ${budget} MB — compact raw verification data, archive finished work, and prune only with owner approval`);
   }
   return findings;
 }

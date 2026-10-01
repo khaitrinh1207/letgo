@@ -113,3 +113,11 @@ test('lint reports a hub larger than its storage budget', () => {
   buildGraph(hub);
   assert.match(run(hub, 'lint').stdout, /hub holds \d+ MB .*over 20 MB/);
 });
+
+test('a hub sets its own storage budget in _config/project.json', () => {
+  const hub = hubFixture();
+  write(hub, '_config/project.json', JSON.stringify({ workspace: 'sample', budgets: { hubMegabytes: 50 } }));
+  write(hub, 'plans/sample-feature/verification/big.bin', Buffer.alloc(21 * 1024 * 1024));
+  buildGraph(hub);
+  assert.doesNotMatch(run(hub, 'lint').stdout, /hub holds \d+ MB/);
+});

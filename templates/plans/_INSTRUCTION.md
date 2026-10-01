@@ -138,5 +138,6 @@ Raw verification output (logs, JSON, CSV, text, screenshots) older than 14 days 
 tree for history; the scripts, fixtures and QC tools that reproduce it stay.
 `node .agents/_tools/hub.mjs compact <feature> --apply` commits it, removes it, and appends to
 `verification/raw-index.md` each file and the commit to read it from. `lint` reports what is due,
-run scratch (`.sdd/`) left untouched for 14 days, and a hub past 20 MB.
+run scratch (`.sdd/`) left untouched for 14 days, and a hub past its storage budget
+(`_config/project.json` → `budgets.hubMegabytes`, 20 MB when unset).
 
