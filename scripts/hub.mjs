@@ -521,6 +521,23 @@ function featureBudgetFindings(slug) {
   return findings;
 }
 
+// A decision is defined where its identifier opens a table row, a paragraph or a heading; anywhere
+// else it is a citation. Identifiers are feature-scoped, so only the same decision log is compared.
+const decisionDefinition = /^(?:\|\s*|#{2,4}\s+)?(D\d+)\b(?=\s*(?:\(|\||:|—|$))/;
+
+function duplicateDecisionFindings(slug) {
+  const log = path.join(plansDir, slug, 'qa.md');
+  if (!existsSync(log)) return [];
+  const counts = new Map();
+  for (const line of readFileSync(log, 'utf8').split('\n')) {
+    const id = line.match(decisionDefinition)?.[1];
+    if (id) counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  return [...counts]
+    .filter(([, count]) => count > 1)
+    .map(([id, count]) => ({ severity: 'ambiguity', message: `plans/${slug}/qa.md: ${id} is defined ${count} times, so every citation of it is ambiguous — renumber the later one and note its former identifier` }));
+}
+
 function instructionBudgetFindings() {
   return instructionRoots()
     .map((root) => ({ root, file: path.join(root.path, 'AGENTS.md') }))
@@ -719,7 +736,7 @@ function lint() {
   findings.push(...undeclaredAdapterFindings());
   findings.push(...staleEvidenceFindings(evidencePolicy()));
   findings.push(...historyFindings(hub));
-  for (const slug of featureSlugs()) findings.push(...featureBudgetFindings(slug));
+  for (const slug of featureSlugs()) findings.push(...featureBudgetFindings(slug), ...duplicateDecisionFindings(slug));
   findings.push(...instructionBudgetFindings());
   findings.push(...ephemeralEvidenceFindings());
   findings.push(...storageFindings(hub, featureSlugs()));

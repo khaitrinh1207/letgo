@@ -60,6 +60,21 @@ test('lint reports an always-loaded AGENTS.md longer than a map', () => {
   assert.match(lint(hub), /workspace\/AGENTS\.md: 13\d lines load into every session, over 120/);
 });
 
+// An identifier is a trace key: one defined twice in the same decision log makes every citation of it
+// ambiguous, while the same identifier in another feature is a different, legitimate key.
+test('lint reports a decision identifier defined twice in one feature, not across features', () => {
+  const { hub } = workspaceFixture({
+    files: {
+      'plans/sample-feature/qa.md': '# Decisions\n\n| ID | Decision |\n|---|---|\n| D7 (2026-08-05) | Unknown channels count nowhere. |\n\nD7 (2026-08-04, user): a free range and a named period differ.\n\n| D8 | Later rule. |\n',
+      'plans/other-feature/qa.md': '# Decisions\n\n| D8 | Another feature keeps its own D8. |\n',
+      'plans/other-feature/feature.yml': JSON.stringify({ schemaVersion: 1, id: 'other-feature', title: 'Other', lifecycle: 'active', summary: 'Other state.', contextRoutes: { resume: ['qa.md'] }, repositories: [], deliverables: [], artifacts: {} }),
+    },
+  });
+  const output = lint(hub);
+  assert.match(output, /plans\/sample-feature\/qa\.md: D7 is defined 2 times/);
+  assert.doesNotMatch(output, /D8 is defined/);
+});
+
 test('lint reports evidence cited under /tmp or .superpowers, but not placeholders or archived history', () => {
   const { hub } = workspaceFixture({
     files: {
