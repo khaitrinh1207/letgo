@@ -130,6 +130,82 @@ test('a CLAUDE.md that does not forward to AGENTS.md is reported, a symlink or @
   assert.equal(run(forwarded.hub, 'doctor').status, 0);
 });
 
+// A team may own a repository's CLAUDE.md, which the hub must not rewrite. Claude Code still loads
+// AGENTS.md there when another instruction file imports it, so that import is what doctor demands.
+test('a declared unmanaged CLAUDE.md passes only while another instruction file imports AGENTS.md', () => {
+  const { workspace, hub } = claudeWorkspace();
+  write(hub, '_config/project.json', JSON.stringify({ repositories: [{ id: 'api', path: 'api', unmanagedInstructionFiles: ['CLAUDE.md'] }] }));
+  write(workspace, 'api/CLAUDE.md', '# Team rules\n');
+  const unreached = run(hub, 'doctor');
+  assert.equal(unreached.status, 1);
+  assert.match(unreached.stderr, /api: CLAUDE\.md is declared unmanaged, so AGENTS\.md reaches Claude Code only if an undeclared instruction file imports it — add a CLAUDE\.local\.md whose first line is @AGENTS\.md/);
+  assert.doesNotMatch(unreached.stderr, /makes Claude Code read it instead of AGENTS\.md/);
+
+  write(workspace, 'api/CLAUDE.local.md', '@AGENTS.md\n');
+  const reached = run(hub, 'doctor');
+  assert.equal(reached.status, 0, reached.stderr);
+});
+
+function unmanagedWorkspace(unmanagedInstructionFiles) {
+  const fixture = claudeWorkspace();
+  write(fixture.hub, '_config/project.json', JSON.stringify({ repositories: [{ id: 'api', path: 'api', unmanagedInstructionFiles }] }));
+  return fixture;
+}
+
+test('an import resolves from the importing file and is ignored inside a code fence', () => {
+  const nested = claudeWorkspace();
+  write(nested.workspace, 'api/.claude/CLAUDE.md', '@AGENTS.md\n');
+  assert.match(run(nested.hub, 'doctor').stderr, /api: \.claude\/CLAUDE\.md makes Claude Code read it instead of AGENTS\.md — delete it, or make it a symlink to AGENTS\.md or a file whose first line is @\.\.\/AGENTS\.md/);
+  write(nested.workspace, 'api/.claude/CLAUDE.md', '@../AGENTS.md\n');
+  assert.equal(run(nested.hub, 'doctor').status, 0);
+
+  const fenced = claudeWorkspace();
+  write(fenced.workspace, 'api/CLAUDE.md', '# Example\n\n```\n@AGENTS.md\n```\n');
+  assert.match(run(fenced.hub, 'doctor').stderr, /api: CLAUDE\.md makes Claude Code read it instead of AGENTS\.md/);
+});
+
+test('a malformed unmanagedInstructionFiles is reported and exempts nothing', () => {
+  const { workspace, hub } = unmanagedWorkspace('.claude/CLAUDE.md');
+  write(workspace, 'api/CLAUDE.md', '# Team rules\n');
+  const result = run(hub, 'doctor');
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /api: unmanagedInstructionFiles must be a list drawn from CLAUDE\.md, CLAUDE\.local\.md, \.claude\/CLAUDE\.md/);
+  assert.match(result.stderr, /api: CLAUDE\.md makes Claude Code read it instead of AGENTS\.md/);
+});
+
+test('an unmanaged declaration names only the fix that is still possible', () => {
+  const linked = unmanagedWorkspace(['CLAUDE.md']);
+  symlinkSync('AGENTS.md', path.join(linked.workspace, 'api', 'CLAUDE.md'));
+  assert.equal(run(linked.hub, 'doctor').status, 0, 'a declared file that forwards already delivers AGENTS.md');
+
+  const absent = unmanagedWorkspace(['CLAUDE.md']);
+  assert.equal(run(absent.hub, 'doctor').status, 0, 'a declared file that does not exist hides nothing');
+
+  const localWithoutImport = unmanagedWorkspace(['CLAUDE.md']);
+  write(localWithoutImport.workspace, 'api/CLAUDE.md', '# Team rules\n');
+  write(localWithoutImport.workspace, 'api/CLAUDE.local.md', '# Personal notes\n');
+  const undeclared = run(localWithoutImport.hub, 'doctor').stderr;
+  assert.match(undeclared, /api: CLAUDE\.local\.md makes Claude Code read it instead of AGENTS\.md/);
+  assert.doesNotMatch(undeclared, /add a CLAUDE\.local\.md/);
+
+  const bothDeclared = unmanagedWorkspace(['CLAUDE.md', 'CLAUDE.local.md']);
+  write(bothDeclared.workspace, 'api/CLAUDE.md', '# Team rules\n');
+  write(bothDeclared.workspace, 'api/CLAUDE.local.md', '# Personal notes\n');
+  assert.match(run(bothDeclared.hub, 'doctor').stderr, /api: CLAUDE\.md, CLAUDE\.local\.md are declared unmanaged, so AGENTS\.md reaches Claude Code only if an undeclared instruction file imports it — keep CLAUDE\.local\.md undeclared and make its first line @AGENTS\.md/);
+});
+
+test('a declared unmanaged file still shadows the AGENTS.md of a repository below it', () => {
+  const { workspace, hub } = claudeWorkspace();
+  write(hub, '_config/project.json', JSON.stringify({ repositories: [
+    { id: 'api', path: 'api', unmanagedInstructionFiles: ['CLAUDE.md'] },
+    { id: 'api-sub', path: 'api/sub' },
+  ] }));
+  write(workspace, 'api/CLAUDE.md', '# Team rules\n');
+  write(workspace, 'api/CLAUDE.local.md', '@AGENTS.md\n');
+  write(workspace, 'api/sub/AGENTS.md', '# Sub instructions\n');
+  assert.match(run(hub, 'doctor').stderr, /api\/sub: api holds CLAUDE\.md, CLAUDE\.local\.md, so Claude Code reads only CLAUDE\.md files here and skips this AGENTS\.md/);
+});
+
 test('a CLAUDE.md in the workspace root is reported when a repository below it relies on AGENTS.md', () => {
   const { workspace, hub } = claudeWorkspace();
   write(workspace, 'CLAUDE.md', '@AGENTS.md\n');

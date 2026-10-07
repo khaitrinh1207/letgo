@@ -53,8 +53,12 @@ idempotent and never overwrites an existing file.
 `CLAUDE.md`, `CLAUDE.local.md` or `.claude/CLAUDE.md` sits in that directory or above it — such a
 file replaces `AGENTS.md` for Claude Code. Where an older Claude Code must be served, put a
 `CLAUDE.md` whose first line is `@AGENTS.md` in every root instead. `doctor` reports one that does not forward to `AGENTS.md`
-(a symlink, or a first line `@AGENTS.md`), and a workspace-root one that hides a repository's
-`AGENTS.md`.
+(a symlink, or an `@AGENTS.md` import outside a code fence, resolved from the importing file's own
+directory), and a workspace-root one that hides a repository's `AGENTS.md`. A `CLAUDE.md` another
+team owns is declared in that repository's `unmanagedInstructionFiles` in `_config/project.json`
+and left untouched; `doctor` then requires an undeclared instruction file there to import
+`AGENTS.md` — normally a `CLAUDE.local.md` whose first line is `@AGENTS.md`, which you keep
+git-ignored yourself because `doctor` does not check it.
 
 ## Search and history
 

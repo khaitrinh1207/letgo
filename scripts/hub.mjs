@@ -317,32 +317,72 @@ const CLAUDE_INSTRUCTION_FILES = ['CLAUDE.md', 'CLAUDE.local.md', '.claude/CLAUD
 function instructionRoots() {
   const projectPath = path.join(hub, '_config', 'project.json');
   const workspace = path.dirname(hub);
-  const roots = [{ label: 'workspace', path: workspace }];
+  const roots = [{ label: 'workspace', path: workspace, unmanaged: [] }];
   if (!existsSync(projectPath)) return roots;
   for (const repository of JSON.parse(readFileSync(projectPath, 'utf8')).repositories ?? []) {
     const repoRoot = path.resolve(workspace, repository.path);
-    if (existsSync(repoRoot)) roots.push({ label: repository.path, path: repoRoot });
+    if (existsSync(repoRoot)) roots.push({ label: repository.path, path: repoRoot, unmanaged: wellFormedUnmanaged(repository) ? repository.unmanagedInstructionFiles ?? [] : [] });
   }
   return roots;
 }
 
+const wellFormedUnmanaged = ({ unmanagedInstructionFiles: files }) => files === undefined
+  || (Array.isArray(files) && files.every((file) => CLAUDE_INSTRUCTION_FILES.includes(file)));
+
+function malformedUnmanagedDeclarations() {
+  return (projectConfig().repositories ?? [])
+    .filter((repository) => !wellFormedUnmanaged(repository))
+    .map((repository) => `${repository.path}: unmanagedInstructionFiles must be a list drawn from ${CLAUDE_INSTRUCTION_FILES.join(', ')}`);
+}
+
 const presentClaudeFiles = (root) => CLAUDE_INSTRUCTION_FILES.filter((file) => lstatSync(path.join(root.path, file), { throwIfNoEntry: false }));
 
-// A symlink to AGENTS.md or a leading `@AGENTS.md` import still delivers AGENTS.md exactly once.
+// Claude Code resolves an `@path` import against the importing file's own directory and skips one
+// inside a fenced code block.
+function importedPaths(file) {
+  const imports = [];
+  let fenced = false;
+  for (const line of readFileSync(file, 'utf8').split('\n').map((text) => text.trim())) {
+    if (/^(```|~~~)/.test(line)) fenced = !fenced;
+    const match = fenced ? null : /^@(\S+)$/.exec(line);
+    if (match) imports.push(path.resolve(path.dirname(file), match[1]));
+  }
+  return imports;
+}
+
+const agentsImportLine = (root, file) => `@${path.relative(path.dirname(path.join(root.path, file)), path.join(root.path, 'AGENTS.md'))}`;
+
+// A symlink to AGENTS.md or an import of it still delivers AGENTS.md exactly once.
 function forwardsToAgentsMd(root, file) {
   const full = path.join(root.path, file);
   const agents = path.join(root.path, 'AGENTS.md');
   if (lstatSync(full).isSymbolicLink()) return existsSync(full) && existsSync(agents) && realpathSync(full) === realpathSync(agents);
-  return /^@AGENTS\.md\s*$/m.test(readFileSync(full, 'utf8'));
+  return importedPaths(full).includes(agents);
+}
+
+// A file another owner maintains (`unmanagedInstructionFiles`) is left as it is; AGENTS.md then
+// has to arrive through an import in a file the hub controls. An undeclared file that does not
+// import it is already reported on its own.
+function unmanagedWithoutImport(root) {
+  const present = presentClaudeFiles(root);
+  const unmanaged = present.filter((file) => root.unmanaged.includes(file));
+  const undeclaredPresent = present.some((file) => !root.unmanaged.includes(file));
+  if (!unmanaged.length || undeclaredPresent || present.some((file) => forwardsToAgentsMd(root, file))) return [];
+  const remedy = root.unmanaged.includes('CLAUDE.local.md')
+    ? 'keep CLAUDE.local.md undeclared and make its first line @AGENTS.md'
+    : 'add a CLAUDE.local.md whose first line is @AGENTS.md';
+  return [`${root.label}: ${unmanaged.join(', ')} ${unmanaged.length > 1 ? 'are' : 'is'} declared unmanaged, so AGENTS.md reaches Claude Code only if an undeclared instruction file imports it — ${remedy}`];
 }
 
 function claudeShadowing(roots) {
   const problems = [];
   const holders = roots.filter((root) => presentClaudeFiles(root).length);
   for (const root of holders) {
-    for (const file of presentClaudeFiles(root).filter((candidate) => !forwardsToAgentsMd(root, candidate))) {
-      problems.push(`${root.label}: ${file} makes Claude Code read it instead of AGENTS.md — delete it, or make it a symlink to AGENTS.md or a file whose first line is @AGENTS.md`);
+    const managed = presentClaudeFiles(root).filter((candidate) => !root.unmanaged.includes(candidate));
+    for (const file of managed.filter((candidate) => !forwardsToAgentsMd(root, candidate))) {
+      problems.push(`${root.label}: ${file} makes Claude Code read it instead of AGENTS.md — delete it, or make it a symlink to AGENTS.md or a file whose first line is ${agentsImportLine(root, file)}`);
     }
+    problems.push(...unmanagedWithoutImport(root));
   }
   for (const root of roots.filter((candidate) => !presentClaudeFiles(candidate).length)) {
     const ancestor = holders.find((holder) => root.path.startsWith(`${holder.path}${path.sep}`));
@@ -411,7 +451,7 @@ function strayTopLevelEntries() {
 }
 
 function doctor() {
-  const errors = [...unreachableRuntimes(), ...driftedTools(), ...strayTopLevelEntries()];
+  const errors = [...malformedUnmanagedDeclarations(), ...unreachableRuntimes(), ...driftedTools(), ...strayTopLevelEntries()];
   const slugs = featureSlugs();
   // A freshly scaffolded hub has no features yet. That is a valid hub, not a failure — failing here
   // would make the first command the scaffold tells a new user to run look like a broken install.
