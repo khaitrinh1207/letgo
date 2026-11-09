@@ -28,9 +28,9 @@ Repository context is loaded only when a task needs it:
 
 {{CONTEXT_LINKS}}
 
-A route returns **prose only**. Delivery evidence — which MR, merged where, deployed, QC'd — lives
-only in `feature.yml`: `hub.mjs status <feature>` prints the states, `status --json` adds the MR ids,
-branches and commits behind them. Reading a route is never enough to know where the work stands.
+A route returns **prose only**. Delivery evidence — which pull request, merged where, deployed, QC'd —
+lives only in `feature.yml`: `hub.mjs status <feature>` prints the states, `status --json` adds the
+PR/MR ids, branches and commits behind them. Reading a route is never enough to know where the work stands.
 
 `hub.mjs compare <feature>` reports whether the code moved since the documents were last verified.
 

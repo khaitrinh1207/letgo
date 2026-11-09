@@ -12,15 +12,17 @@
 
 ## Environment evidence
 
-Each DEV, STG, and PROD record declares:
+`deliverables[].environments` holds one record per environment declared in `_config/project.json`
+`environments`, keyed by its id (default `dev`, `stg`, `prod`). Each record declares:
 
 - `mergeState`: `not-created | opened | merged | closed | unknown | not-required`
 - `deploymentState`: `pending | reported | confirmed | verified | unknown | not-required`
 - `qcState`: `pending | passed | failed | unknown | not-required`
-- Optional evidence: MR ID/URL, merge or squash SHA, verified ref, source, and observed time.
+- Optional evidence: pull request (PR/MR) id or URL, merge or squash SHA, verified ref, source, and
+  observed time.
 
-MR evidence never changes deployment state automatically. PROD evidence requires an operational
-source or explicit human confirmation.
+Pull request evidence never changes deployment state automatically. Evidence for the environment
+marked `production` requires an operational source or explicit human confirmation.
 
 ## Context routes
 

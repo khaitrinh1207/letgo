@@ -34,7 +34,7 @@ const usage = `Usage: hub.mjs [--hub PATH] <command>
                           each document's estimated tokens and the feature documents outside it.
   status <feature> [--json]
                           Lifecycle and per-environment delivery state. --json adds the
-                          evidence the text form omits: MR ids, commits, observedAt.
+                          evidence the text form omits: PR/MR ids, commits, observedAt.
   doctor [--all-documents]
                           Validate manifests, routes, checklists, runtime reachability, tool
                           checksums and the top-level layout. --all-documents widens the
@@ -145,6 +145,33 @@ function featureSlugs() {
     .sort();
 }
 
+// The frame's default promotion path. A hub whose environments differ declares its own, in promotion
+// order, in `_config/project.json` `environments`; an empty list keeps this default.
+const DEFAULT_ENVIRONMENTS = [{ id: 'dev' }, { id: 'stg' }, { id: 'prod', production: true }];
+const ENVIRONMENT_ID = /^[a-z][a-z0-9-]*$/;
+
+function wellFormedEnvironments(environments) {
+  if (!Array.isArray(environments) || environments.length === 0) return false;
+  const ids = environments.map((environment) => environment?.id);
+  return ids.every((id) => typeof id === 'string' && ENVIRONMENT_ID.test(id))
+    && new Set(ids).size === ids.length
+    && environments.filter((environment) => environment.production === true).length === 1;
+}
+
+function hubEnvironments() {
+  const declared = projectConfig().environments;
+  return wellFormedEnvironments(declared) ? declared : DEFAULT_ENVIRONMENTS;
+}
+
+const productionEnvironment = (environments) => environments.find((environment) => environment.production === true).id;
+
+function malformedEnvironmentDeclaration() {
+  const declared = projectConfig().environments;
+  const keepsDefault = declared === undefined || (Array.isArray(declared) && declared.length === 0);
+  if (keepsDefault || wellFormedEnvironments(declared)) return [];
+  return ['_config/project.json: environments must list unique lowercase ids, exactly one marked production: true — or stay empty for the default dev, stg, prod'];
+}
+
 function route(slug) {
   const intent = option('--intent');
   if (!intent) throw new Error('route requires --intent <resume|business|implementation|release|operations>');
@@ -176,9 +203,10 @@ function status(slug) {
   }
   console.log(`${feature.title} [${feature.lifecycle}]`);
   console.log(feature.summary);
+  const environments = hubEnvironments();
   for (const deliverable of feature.deliverables ?? []) {
     console.log(`\n${deliverable.id} — ${deliverable.title}`);
-    for (const environment of ['dev', 'stg', 'prod']) {
+    for (const { id: environment } of environments) {
       const state = deliverable.environments?.[environment] ?? {};
       console.log(`  ${environment.toUpperCase()}: merge=${state.mergeState ?? 'unknown'} deploy=${state.deploymentState ?? 'unknown'} qc=${state.qcState ?? 'unknown'}`);
     }
@@ -238,9 +266,11 @@ function validateFeature(slug, errors) {
     if (twin) errors.push(`${slug}: routes ${twin} and ${intent} return the same documents, so neither answers its own question`);
     else routeSignatures.set(signature, intent);
   }
+  const environments = hubEnvironments();
+  const production = productionEnvironment(environments);
   for (const deliverable of feature.deliverables ?? []) {
     if (!deliverable.id || !deliverable.title) errors.push(`${slug}: every deliverable needs a descriptive id and title`);
-    for (const environment of ['dev', 'stg', 'prod']) {
+    for (const { id: environment } of environments) {
       const state = deliverable.environments?.[environment];
       if (!state) errors.push(`${slug}/${deliverable.id}: missing ${environment} environment state`);
       if (state && !state.mergeState) errors.push(`${slug}/${deliverable.id}: ${environment}.mergeState is required`);
@@ -256,8 +286,8 @@ function validateFeature(slug, errors) {
         for (const section of blankChecklistSections(content)) errors.push(`${slug}/${deliverable.id}: blank production checklist section: ${section}`);
       }
     }
-    if (feature.lifecycle === 'maintenance' && !provenProdDeploymentStates.includes(deliverable.environments?.prod?.deploymentState)) {
-      errors.push(`${slug}/${deliverable.id}: maintenance requires confirmed or verified PROD deployment`);
+    if (feature.lifecycle === 'maintenance' && !provenProdDeploymentStates.includes(deliverable.environments?.[production]?.deploymentState)) {
+      errors.push(`${slug}/${deliverable.id}: maintenance requires confirmed or verified ${production.toUpperCase()} deployment`);
     }
   }
   for (const [name, file] of Object.entries(feature.artifacts ?? {})) {
@@ -313,6 +343,8 @@ function identifierLintFiles(slug, feature) {
 // Claude Code reads AGENTS.md natively (v2.1.277+), but only while none of these files exists in
 // the working directory or above it; once one does, Claude Code reads CLAUDE.md files instead.
 const CLAUDE_INSTRUCTION_FILES = ['CLAUDE.md', 'CLAUDE.local.md', '.claude/CLAUDE.md'];
+// A team-owned AGENTS.md is declared too: the hub cannot shorten it, so its line budget is not reported.
+const UNMANAGED_INSTRUCTION_FILES = [...CLAUDE_INSTRUCTION_FILES, 'AGENTS.md'];
 
 function instructionRoots() {
   const projectPath = path.join(hub, '_config', 'project.json');
@@ -327,12 +359,12 @@ function instructionRoots() {
 }
 
 const wellFormedUnmanaged = ({ unmanagedInstructionFiles: files }) => files === undefined
-  || (Array.isArray(files) && files.every((file) => CLAUDE_INSTRUCTION_FILES.includes(file)));
+  || (Array.isArray(files) && files.every((file) => UNMANAGED_INSTRUCTION_FILES.includes(file)));
 
 function malformedUnmanagedDeclarations() {
   return (projectConfig().repositories ?? [])
     .filter((repository) => !wellFormedUnmanaged(repository))
-    .map((repository) => `${repository.path}: unmanagedInstructionFiles must be a list drawn from ${CLAUDE_INSTRUCTION_FILES.join(', ')}`);
+    .map((repository) => `${repository.path}: unmanagedInstructionFiles must be a list drawn from ${UNMANAGED_INSTRUCTION_FILES.join(', ')}`);
 }
 
 const presentClaudeFiles = (root) => CLAUDE_INSTRUCTION_FILES.filter((file) => lstatSync(path.join(root.path, file), { throwIfNoEntry: false }));
@@ -450,8 +482,24 @@ function strayTopLevelEntries() {
     .map((name) => `${name} is not part of the hub frame and _config/project.json does not declare it in topLevelExtensions — move it out of the hub or declare it`);
 }
 
+// Claude Code and Codex see a hub skill only through a per-skill link in each repository, and adding
+// a skill creates none. The sync tool owns the bridge rules; its dry run exits 2 while one is pending.
+function unbridgedSkills() {
+  const syncTool = path.join(scriptDir, 'sync-skill-bridges.mjs');
+  const canonical = path.resolve(hub, projectConfig().skillBridges?.canonical?.replace(/^\.agents\//, '') ?? 'skills');
+  if (!existsSync(syncTool) || !existsSync(path.join(hub, '_config', 'project.json')) || !existsSync(canonical)) return [];
+  const result = spawnSync(process.execPath, [syncTool, '--hub', hub], { encoding: 'utf8' });
+  if (result.status === 0) return [];
+  if (result.status !== 2) return [`skill bridges cannot be checked: ${(result.stderr || result.stdout || String(result.error)).trim()}`];
+  const pendingStates = { plan: 'missing', repair: 'dangling' };
+  return result.stdout.split('\n')
+    .map((line) => line.match(/^\[(plan|repair)\] (.+)$/))
+    .filter(Boolean)
+    .map(([, state, bridge]) => `${bridge}: skill link ${pendingStates[state]}, so that runtime cannot see the skill — run sync-skill-bridges.mjs --write`);
+}
+
 function doctor() {
-  const errors = [...malformedUnmanagedDeclarations(), ...unreachableRuntimes(), ...driftedTools(), ...strayTopLevelEntries()];
+  const errors = [...malformedEnvironmentDeclaration(), ...malformedUnmanagedDeclarations(), ...unreachableRuntimes(), ...driftedTools(), ...strayTopLevelEntries(), ...unbridgedSkills()];
   const slugs = featureSlugs();
   // A freshly scaffolded hub has no features yet. That is a valid hub, not a failure — failing here
   // would make the first command the scaffold tells a new user to run look like a broken install.
@@ -471,9 +519,13 @@ function doctor() {
 const requiredFeatureDocuments = ['index.md', 'current-context.md', 'requirement.md'];
 // Configuration and documents spell hub-relative paths with `/` on every platform.
 const hubRelative = (file) => path.relative(hub, file).split(path.sep).join('/');
-// CONTRACT: `[ENV[/ENV] [date [infra|history]][, note]]`. The optional class decides how the label
-// ages, and a trailing note is tolerated so that annotating a label never hides it from the check.
-const environmentLabel = /\[((?:DEV|STG|PROD)(?:\/(?:DEV|STG|PROD))*)(?:\s+(\d{4}-\d{2}-\d{2})(?:\s+(infra|history))?)?(?:,[^\]]*)?\]/g;
+// CONTRACT: `[ENV[/ENV] [date [infra|history]][, note]]`, ENV a declared environment id in upper case.
+// The optional class decides how the label ages, and a trailing note is tolerated so that annotating
+// a label never hides it from the check.
+function environmentLabelPattern() {
+  const names = hubEnvironments().map(({ id }) => id.toUpperCase()).join('|');
+  return new RegExp(`\\[((?:${names})(?:\\/(?:${names}))*)(?:\\s+(\\d{4}-\\d{2}-\\d{2})(?:\\s+(infra|history))?)?(?:,[^\\]]*)?\\]`, 'g');
+}
 const bareRepoLabel = /\[REPO\]/g;
 const daysSince = (isoDate) => Math.floor((Date.now() - Date.parse(`${isoDate}T00:00:00Z`)) / 86_400_000);
 
@@ -580,6 +632,7 @@ function duplicateDecisionFindings(slug) {
 
 function instructionBudgetFindings() {
   return instructionRoots()
+    .filter((root) => !root.unmanaged.includes('AGENTS.md'))
     .map((root) => ({ root, file: path.join(root.path, 'AGENTS.md') }))
     .filter(({ file }) => existsSync(file))
     .map(({ root, file }) => ({ root, lines: readFileSync(file, 'utf8').replace(/\n$/, '').split('\n').length }))
@@ -640,7 +693,7 @@ function environmentDocumentFindings(file, policy) {
   const documentClassIsInfrastructure = policy.infrastructureDocuments.includes(relative);
   const expired = new Map();
   let undated = 0;
-  for (const [, , observed, labelClass] of content.matchAll(environmentLabel)) {
+  for (const [, , observed, labelClass] of content.matchAll(environmentLabelPattern())) {
     if (!observed) {
       undated += 1;
       continue;
@@ -847,10 +900,11 @@ function snapshotDiff() {
 }
 
 function registryContent() {
+  const environments = hubEnvironments();
   const rows = featureSlugs().map((slug) => {
     const feature = readFeature(slug);
     const summary = feature.summary.replace(/\|/g, '\\|').slice(0, 180);
-    const environments = ['dev', 'stg', 'prod'].map((environment) => {
+    const readiness = environments.map(({ id: environment }) => {
       const states = (feature.deliverables ?? []).map((item) => item.environments?.[environment]?.deploymentState ?? 'unknown');
       if (!states.length || states.includes('unknown')) return 'unknown';
       if (states.every((state) => ['verified', 'confirmed', 'not-required'].includes(state))) return 'ready';
@@ -858,9 +912,10 @@ function registryContent() {
     });
     const entry = [feature.contextRoutes?.resume?.[0], 'index.md', 'feature.yml']
       .find((candidate) => candidate && existsSync(path.join(plansDir, slug, candidate)));
-    return `| [${slug}](${slug}/${entry}) | ${feature.lifecycle} | ${environments[0]} | ${environments[1]} | ${environments[2]} | ${summary} |`;
+    return `| [${slug}](${slug}/${entry}) | ${feature.lifecycle} | ${readiness.join(' | ')} | ${summary} |`;
   });
-  return `# Plans registry\n\nGenerated from each feature's \`feature.yml\`. Do not maintain delivery details here.\n\n| Plan | Lifecycle | DEV | STG | PROD | Summary |\n|---|---|---|---|---|---|\n${rows.join('\n')}\n`;
+  const header = ['Plan', 'Lifecycle', ...environments.map(({ id }) => id.toUpperCase()), 'Summary'];
+  return `# Plans registry\n\nGenerated from each feature's \`feature.yml\`. Do not maintain delivery details here.\n\n| ${header.join(' | ')} |\n|${header.map(() => '---').join('|')}|\n${rows.join('\n')}\n`;
 }
 
 function registry(action) {

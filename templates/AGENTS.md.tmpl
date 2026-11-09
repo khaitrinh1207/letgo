@@ -13,7 +13,7 @@ Do not read a feature folder. Ask the hub for the intent you have:
 
 ```bash
 node .agents/_tools/hub.mjs route <feature> --intent <resume|business|implementation|release|operations>
-node .agents/_tools/hub.mjs status <feature>     # add --json for MR ids, branches, commits
+node .agents/_tools/hub.mjs status <feature>     # add --json for PR/MR ids, branches, commits
 ```
 
 `route` returns prose only; `status` is the only place delivery state lives. Run both when you are

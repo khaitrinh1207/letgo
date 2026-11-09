@@ -7,11 +7,11 @@ because a merge into the release branch and a production deployment are separate
 ## The model
 
 - A session is written once, executed once, and never rewritten. When the newest session has been
-  deployed, open a new folder from `_TEMPLATE/`.
+  deployed, open a new folder from [`_TEMPLATE/`](_TEMPLATE/checklist.md).
 - Per-deliverable merge, deployment and QC state lives in each feature's `feature.yml` and is read
   with `hub.mjs status <feature>`; when the ledger and a manifest disagree, the manifest wins. The
   ledger owns the one fact a manifest cannot express: which session a piece of work belongs to.
-- A tag, an image or a merged MR is not a deployment, and a deployment is not QC. A cell without
+- A tag, an image or a merged pull request is not a deployment, and a deployment is not QC. A cell without
   evidence stays `unknown`.
 - Each feature's `prod-checklist.md` is the contract a session executes. A session cites it and
   never copies it.

@@ -12,6 +12,8 @@ not belong here — it belongs in each feature's `feature.yml`.
 | Connection budget | unknown | unknown | unknown | unknown | unknown | Pool sizes multiply by replica count; the budget is per cluster, not per pod. |
 
 Use `unknown`; never copy PROD assumptions into DEV or STG. A Git ref does not prove deployment.
+The columns and labels here use the default environments; a hub that declares its own in
+`_config/project.json` `environments` uses those ids, in upper case, instead.
 
 ## Evidence labels
 

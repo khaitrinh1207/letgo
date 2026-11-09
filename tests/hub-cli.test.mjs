@@ -101,6 +101,82 @@ test('status keeps merge, deployment, and QC evidence separate', () => {
   assert.equal(status.deliverables[0].environments.prod.deploymentState, 'unknown');
 });
 
+function declareEnvironments(hub, environments) {
+  mkdirSync(path.join(hub, '_config'), { recursive: true });
+  writeFileSync(path.join(hub, '_config', 'project.json'), JSON.stringify({ version: 1, repositories: [], environments }));
+}
+
+function keyEnvironments(hub, environments) {
+  const plan = path.join(hub, 'plans', 'sample-feature');
+  const feature = JSON.parse(readFileSync(path.join(plan, 'feature.yml'), 'utf8'));
+  feature.deliverables[0].environments = environments;
+  writeFileSync(path.join(plan, 'feature.yml'), JSON.stringify(feature, null, 2));
+  writeFileSync(path.join(plan, 'prod-checklist.md'), checklist());
+}
+
+const pendingState = { mergeState: 'opened', deploymentState: 'pending', qcState: 'pending' };
+
+test('a hub that declares its own environments is validated, printed and registered with them', () => {
+  const hub = fixture();
+  declareEnvironments(hub, [{ id: 'dev' }, { id: 'test' }, { id: 'prod', production: true }]);
+  keyEnvironments(hub, { dev: pendingState, test: pendingState, prod: pendingState });
+
+  assert.equal(run(hub, 'doctor').status, 0, run(hub, 'doctor').stderr);
+  assert.match(run(hub, 'status', 'sample-feature').stdout, /^ {2}TEST: merge=opened/m);
+  assert.equal(run(hub, 'registry', 'render').status, 0);
+  assert.match(readFileSync(path.join(hub, 'plans', '_REGISTRY.md'), 'utf8'), /\| Plan \| Lifecycle \| DEV \| TEST \| PROD \| Summary \|\n\|---\|---\|---\|---\|---\|---\|/);
+  rmSync(hub, { recursive: true, force: true });
+});
+
+test('doctor requires a state for every declared environment and ignores the default names', () => {
+  const hub = fixture();
+  declareEnvironments(hub, [{ id: 'dev' }, { id: 'test' }, { id: 'prod', production: true }]);
+  keyEnvironments(hub, { dev: pendingState, stg: pendingState, prod: pendingState });
+
+  const result = run(hub, 'doctor');
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /api-change: missing test environment state/);
+  assert.doesNotMatch(result.stderr, /stg/);
+  rmSync(hub, { recursive: true, force: true });
+});
+
+test('maintenance requires a proven deployment on the environment marked production', () => {
+  const hub = fixture();
+  declareEnvironments(hub, [{ id: 'dev' }, { id: 'live', production: true }]);
+  keyEnvironments(hub, { dev: pendingState, live: pendingState });
+  const plan = path.join(hub, 'plans', 'sample-feature');
+  const feature = JSON.parse(readFileSync(path.join(plan, 'feature.yml'), 'utf8'));
+  feature.lifecycle = 'maintenance';
+  writeFileSync(path.join(plan, 'feature.yml'), JSON.stringify(feature, null, 2));
+
+  const pending = run(hub, 'doctor');
+  assert.equal(pending.status, 1);
+  assert.match(pending.stderr, /maintenance requires confirmed or verified LIVE deployment/);
+
+  feature.deliverables[0].environments.live = { mergeState: 'merged', deploymentState: 'verified', qcState: 'passed' };
+  writeFileSync(path.join(plan, 'feature.yml'), JSON.stringify(feature, null, 2));
+  assert.equal(run(hub, 'doctor').status, 0, run(hub, 'doctor').stderr);
+  rmSync(hub, { recursive: true, force: true });
+});
+
+test('doctor rejects an environments declaration it cannot read one way', () => {
+  for (const environments of [
+    [{ id: 'dev' }, { id: 'prod' }],
+    [{ id: 'dev', production: true }, { id: 'prod', production: true }],
+    [{ id: 'dev' }, { id: 'dev', production: true }],
+    [{ id: 'Pre Prod', production: true }],
+    ['dev', 'prod'],
+  ]) {
+    const hub = fixture();
+    declareEnvironments(hub, environments);
+    const result = run(hub, 'doctor');
+    assert.equal(result.status, 1, JSON.stringify(environments));
+    assert.match(result.stderr, /_config\/project\.json: environments must list unique lowercase ids, exactly one marked production: true/);
+    rmSync(hub, { recursive: true, force: true });
+  }
+});
+
 test('doctor rejects bare opaque references and incomplete production checklists', () => {
   const hub = fixture();
   const plan = path.join(hub, 'plans', 'sample-feature');

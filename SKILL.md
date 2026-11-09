@@ -21,7 +21,7 @@ Three invariants define every decision:
 | Request | Action |
 |---|---|
 | No hub exists | Scaffold with `scripts/scaffold.mjs` |
-| Hub exists | Audit with `hub.mjs doctor` (structure, routes, tool checksums) and `hub.mjs lint` (link health, orphans, stale evidence) |
+| Hub exists | Audit with `hub.mjs doctor` (structure, routes, tool checksums, missing skill bridges) and `hub.mjs lint` (link health, orphans, stale evidence) |
 | Layout is obsolete | Snapshot first, migrate, then compare old and new |
 | Runtime discovery differs | Run `sync-agents.mjs` for MCP configuration and `sync-skill-bridges.mjs` for skills — both report by default, `--write` applies — then `doctor` |
 | A fact must be found | `hub.mjs search "<English terms or identifiers>"` (see Search and history) |
@@ -58,7 +58,8 @@ directory), and a workspace-root one that hides a repository's `AGENTS.md`. A `C
 team owns is declared in that repository's `unmanagedInstructionFiles` in `_config/project.json`
 and left untouched; `doctor` then requires an undeclared instruction file there to import
 `AGENTS.md` — normally a `CLAUDE.local.md` whose first line is `@AGENTS.md`, which you keep
-git-ignored yourself because `doctor` does not check it.
+git-ignored yourself because `doctor` does not check it. A team-owned `AGENTS.md` is declared there
+too; `lint` then skips its line budget, since the hub cannot shorten it.
 
 ## Search and history
 
@@ -131,17 +132,23 @@ and verifies project-specific actions.
 ## Plans and evidence
 
 Every feature uses `feature.yml` as the machine source for lifecycle, context routes, scoped code
-revisions, deliverables, and DEV/STG/PROD evidence. The registry is a generated summary.
+revisions, deliverables, and per-environment evidence. The registry is a generated summary.
+
+Environments are the hub's own: `_config/project.json` `environments` lists them in promotion order,
+each `{ "id": "<lowercase id>" }`, exactly one marked `"production": true`. An empty list keeps the
+default `dev`, `stg`, `prod`. Every deliverable records each declared id, `status` and the registry
+print them, evidence labels use them in upper case, and `maintenance` checks the production one.
+Declare what the project really runs; never rename an environment to fit the default.
 
 Keep these facts independent:
 
-- MR/merge state
+- pull request (PR/MR) merge state
 - environment deployment state
 - runtime verification
 - QC result
 
-A merged MR never proves deployment. Missing evidence stays `unknown`. PROD requires operational
-evidence or explicit human confirmation. `hub.mjs --help` lists every command; the templates carry
+A merged pull request never proves deployment. Missing evidence stays `unknown`. Production requires
+operational evidence or explicit human confirmation. `hub.mjs --help` lists every command; the templates carry
 the exact fields.
 
 What `doctor` enforces, so the templates and the tool cannot drift apart:
@@ -149,7 +156,10 @@ What `doctor` enforces, so the templates and the tool cannot drift apart:
 - every declared `artifacts` file exists;
 - every `contextRoutes` file exists, and no two intents return the same documents — an intent that
   duplicates another has stopped answering its own question;
-- `maintenance` requires confirmed-or-verified PROD deployment and a checklist with no blank section;
+- `_config/project.json` `environments` is empty or well formed, and every deliverable records each
+  declared environment;
+- `maintenance` requires a confirmed-or-verified deployment on the production environment and a
+  checklist with no blank section;
 - an identifier used in routed prose must be resolvable there — as a trailing citation, or defined
   in that document. `doctor --all-documents` widens the sweep to every feature document except
   `archive/`, as a backlog rather than a gate;

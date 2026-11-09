@@ -16,7 +16,7 @@ It establishes conventions. It never implements features and never runs agent lo
 ├── README.md          entry point: intent routes, path ownership, invariants
 ├── plans/             one folder per feature: durable context AND delivery ledger
 ├── context/<repo>/    stable per-repository context
-├── environments/      DEV/STG/PROD capability and constraint evidence
+├── environments/      per-environment capability and constraint evidence
 ├── releases/          the production ledger and one folder per session, written once
 ├── memories/          confirmed system defects and past operating mistakes — nothing else
 ├── docs/              registry + adapters for documents that live elsewhere
@@ -42,10 +42,12 @@ node .agents/_tools/hub.mjs status <feature>
 evidence, which prose never duplicates.
 
 **Delivery is four separate facts, per environment.** Lifecycle, merge state, deployment state and
-QC result never imply one another. A merged MR is not a deployment; a deployment is not QC. Evidence
-you cannot establish stays `unknown` rather than being filled in from expectation. `hub.mjs doctor`
-enforces this, along with: every declared artifact exists, no two intents return the same documents,
-and `maintenance` requires proven PROD deployment plus a checklist with no blank section.
+QC result never imply one another. A merged pull request is not a deployment; a deployment is not QC.
+Evidence you cannot establish stays `unknown` rather than being filled in from expectation. The
+environments are whatever `_config/project.json` declares (default `dev`, `stg`, `prod`). `hub.mjs
+doctor` enforces this, along with: every declared artifact exists, no two intents return the same
+documents, and `maintenance` requires a proven production deployment plus a checklist with no blank
+section.
 
 **Evidence expires; the hub says so out loud.** A note reading `[STG 2026-03-14]` looks identical
 five months later, which is how a hub quietly starts lying. `hub.mjs lint` reports the health of the

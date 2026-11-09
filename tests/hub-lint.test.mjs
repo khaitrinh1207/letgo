@@ -127,6 +127,19 @@ test('lint ages evidence by category and leaves a repository citation alone', ()
   rmSync(hub, { recursive: true, force: true });
 });
 
+test('lint reads evidence labels for the environments the hub declares', () => {
+  const hub = fixture();
+  mkdirSync(path.join(hub, '_config'), { recursive: true });
+  writeFileSync(path.join(hub, '_config', 'project.json'), JSON.stringify({ version: 1, environments: [{ id: 'dev' }, { id: 'test' }, { id: 'prod', production: true }] }));
+  mkdirSync(path.join(hub, 'environments'), { recursive: true });
+  writeFileSync(path.join(hub, 'environments', 'application.md'), `# Application\n\nTwo replicas [TEST ${daysAgo(45)}].\nOne worker [DEV/TEST].\n`);
+  buildGraph(hub);
+  const output = run(hub, 'lint').stdout;
+  assert.match(output, /application\.md: evidence dated .* past the 30-day limit/);
+  assert.match(output, /application\.md: 1 environment label\(s\) carry no date/);
+  rmSync(hub, { recursive: true, force: true });
+});
+
 test('lint ages a label by its own class, and an annotated label is still checked', () => {
   const hub = fixture();
   mkdirSync(path.join(hub, 'environments'), { recursive: true });

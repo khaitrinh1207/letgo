@@ -93,3 +93,26 @@ test('opencode bridges the whole skill directory rather than one link per skill'
   assert.equal(realpathSync(bridge), realpathSync(path.join(hub, 'skills')));
   rmSync(root, { recursive: true, force: true });
 });
+
+const hubCli = path.resolve(import.meta.dirname, '..', 'scripts', 'hub.mjs');
+const doctor = (hub) => spawnSync(process.execPath, [hubCli, '--hub', hub, 'doctor'], { encoding: 'utf8' });
+
+test('doctor fails while a hub skill has no bridge in a repository, and passes once bridges are written', () => {
+  const { root, hub } = workspace({ repositories: ['source-api'] });
+  const unbridged = doctor(hub);
+  assert.equal(unbridged.status, 1);
+  assert.match(unbridged.stderr, /source-api claude sample-skill: skill link missing/);
+  assert.match(unbridged.stderr, /sync-skill-bridges\.mjs --write/);
+  assert.equal(run(hub, '--write').status, 0);
+  assert.equal(doctor(hub).status, 0);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('doctor reports a bridge the sync tool refuses to touch', () => {
+  const { root, hub } = workspace();
+  mkdirSync(path.join(root, '.claude', 'skills', 'sample-skill'), { recursive: true });
+  const result = doctor(hub);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /skill bridges cannot be checked: .*user-owned/);
+  rmSync(root, { recursive: true, force: true });
+});

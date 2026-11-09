@@ -3,9 +3,9 @@
 ## Outcome
 
 What exists today, in one short paragraph. Describe capability, not delivery: which screens, routes
-and jobs are built. **Do not restate MR ids, environments, or merge/deployment/QC words** — that
-evidence lives in `feature.yml` and duplicating it here creates a second source that will drift.
-Read it with `hub.mjs status <feature>` (`--json` for MR ids and commits).
+and jobs are built. **Do not restate PR/MR ids, environments, or merge/deployment/QC words** —
+that evidence lives in `feature.yml` and duplicating it here creates a second source that will drift.
+Read it with `hub.mjs status <feature>` (`--json` for PR/MR ids and commits).
 
 ## Continue from here
 

@@ -2,7 +2,11 @@
   "version": 1,
   "workspace": "{{PROJECT_NAME}}",
   "repositories": [{{REPOS_JSON}}],
-  "environments": [],
+  "environments": [
+    {"id": "dev"},
+    {"id": "stg"},
+    {"id": "prod", "production": true}
+  ],
   "topLevelExtensions": [],
   "documentAdapters": [],
   "documentTypes": {

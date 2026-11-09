@@ -30,7 +30,7 @@ and is never duplicated into prose, so reading a route is not enough to know whe
 run `node .agents/_tools/hub.mjs status <feature>` alongside it whenever delivery state matters.
 
 `status` prints the three states per environment and nothing else. **Use `status --json` when you
-need the evidence behind them** — MR ids, branches, commits, observed times, notes. Those fields
+need the evidence behind them** — PR/MR ids, branches, commits, observed times, notes. Those fields
 exist only in `feature.yml`; the text output silently omits them.
 
 `node .agents/_tools/hub.mjs compare <feature>` reports whether the code moved since the manifest's
@@ -90,8 +90,9 @@ Agents reach hub text through search hits and single sections, so each piece mus
 ## Evidence updates
 
 - Record a source revision only after inspecting the corresponding code.
-- Reconcile DEV/STG MR evidence when the user reports a merge or asks for live status.
-- Never infer deployment from an MR or branch ref.
+- Reconcile pull request (PR/MR) evidence for every environment when the user reports a merge or
+  asks for live status.
+- Never infer deployment from a pull request or branch ref.
 - Keep unavailable evidence as `unknown`; do not fill gaps from expectation.
 - Update `artifacts/runtime-flow.md` after the as-built request path changes.
 - Evidence never points at `/tmp/`, `.superpowers/` or another ephemeral path. Copy it into the

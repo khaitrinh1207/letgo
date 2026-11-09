@@ -9,7 +9,9 @@ or run without knowing what it touches, and both are worse than a row in this ta
 
 | Script | Purpose | Inputs | Side effects | Environments | Approval |
 |---|---|---|---|---|---|
-| `reconcile-delivery.mjs` | Read merge-request state from the forge and compare it against what `feature.yml` records | `--feature`, `--repository` | None by default; `--write` updates the manifest | dev, stg | Not needed to read; owner approval to write |
+
+The table starts empty. A row describes a script that exists in this directory, never a planned one:
+an agent runs what the table lists.
 
 Fill the columns honestly:
 

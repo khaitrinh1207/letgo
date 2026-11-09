@@ -60,6 +60,17 @@ test('lint reports an always-loaded AGENTS.md longer than a map', () => {
   assert.match(lint(hub), /workspace\/AGENTS\.md: 13\d lines load into every session, over 120/);
 });
 
+// A repository's team may own its AGENTS.md; the hub cannot shorten it, so lint stays quiet once declared.
+test('lint skips the AGENTS.md budget of a repository that declares AGENTS.md unmanaged', () => {
+  const { workspace, hub } = workspaceFixture();
+  write(workspace, 'api/AGENTS.md', `# Team rules\n${'- rule\n'.repeat(130)}`);
+  write(hub, '_config/project.json', JSON.stringify({ repositories: [{ id: 'api', path: 'api' }] }));
+  assert.match(lint(hub), /api\/AGENTS\.md: 13\d lines load into every session, over 120/);
+  write(hub, '_config/project.json', JSON.stringify({ repositories: [{ id: 'api', path: 'api', unmanagedInstructionFiles: ['AGENTS.md'] }] }));
+  assert.doesNotMatch(lint(hub), /api\/AGENTS\.md: \d+ lines load/);
+  assert.equal(run(hub, 'doctor').status, 0, 'AGENTS.md is a well-formed unmanaged declaration');
+});
+
 // An identifier is a trace key: one defined twice in the same decision log makes every citation of it
 // ambiguous, while the same identifier in another feature is a different, legitimate key.
 test('lint reports a decision identifier defined twice in one feature, not across features', () => {
@@ -169,7 +180,7 @@ test('a malformed unmanagedInstructionFiles is reported and exempts nothing', ()
   write(workspace, 'api/CLAUDE.md', '# Team rules\n');
   const result = run(hub, 'doctor');
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /api: unmanagedInstructionFiles must be a list drawn from CLAUDE\.md, CLAUDE\.local\.md, \.claude\/CLAUDE\.md/);
+  assert.match(result.stderr, /api: unmanagedInstructionFiles must be a list drawn from CLAUDE\.md, CLAUDE\.local\.md, \.claude\/CLAUDE\.md, AGENTS\.md/);
   assert.match(result.stderr, /api: CLAUDE\.md makes Claude Code read it instead of AGENTS\.md/);
 });
 
