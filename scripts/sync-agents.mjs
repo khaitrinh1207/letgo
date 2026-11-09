@@ -152,10 +152,26 @@ function replaceManagedTomlSections(content, blocks) {
   }
   while (kept.length > 0 && kept[kept.length - 1].trim() === '') kept.pop();
   const base = kept.length > 0 ? `${kept.join('\n')}\n\n` : '';
-  return { before: removed.join('\n').trim(), after: `${base}${blocks.join('\n')}`.trim() };
+  return {
+    currentManaged: removed.join('\n').trim(),
+    nextManaged: blocks.join('\n').trim(),
+    nextContent: `${base}${blocks.join('\n')}`.trim(),
+  };
 }
 
-function jsonManagedUpdate(filePath, rootKey, generated) {
+function readKeyPath(object, keyPath) {
+  return keyPath.reduce((value, key) => value?.[key], object);
+}
+
+function writeKeyPath(object, keyPath, value) {
+  const parent = keyPath.slice(0, -1).reduce((cursor, key) => {
+    cursor[key] ??= {};
+    return cursor[key];
+  }, object);
+  parent[keyPath.at(-1)] = value;
+}
+
+function jsonManagedUpdate(filePath, keyPath, generated) {
   let current = {};
   if (existsSync(filePath)) {
     try {
@@ -164,7 +180,7 @@ function jsonManagedUpdate(filePath, rootKey, generated) {
       fail(`Cannot parse existing ${filePath}: ${error.message}`, 1);
     }
   }
-  const before = JSON.stringify(current[rootKey] ?? null);
+  const before = JSON.stringify(readKeyPath(current, keyPath) ?? null);
   const after = JSON.stringify(generated);
   return { current, before, after, equal: before === after };
 }
@@ -173,12 +189,12 @@ function opencodeEntry(server) {
   if (server.type === 'stdio') {
     const entry = { type: 'local', command: [server.command, ...(server.args ?? [])] };
     if (server.env && Object.keys(server.env).length > 0) entry.environment = server.env;
-    if (server.enabled !== undefined) entry.enabled = server.enabled;
+    if (server.enabled !== undefined) entry.disabled = !server.enabled;
     return entry;
   }
   const entry = { type: 'remote', url: server.url };
   if (server.headers && Object.keys(server.headers).length > 0) entry.headers = server.headers;
-  if (server.enabled !== undefined) entry.enabled = server.enabled;
+  if (server.enabled !== undefined) entry.disabled = !server.enabled;
   return entry;
 }
 
@@ -194,9 +210,9 @@ function claudeCursorEntry(server) {
   return entry;
 }
 
-function planJsonTarget(label, filePath, rootKey, servers, convert) {
+function planJsonTarget(label, filePath, keyPath, servers, convert) {
   const converted = Object.fromEntries(Object.entries(servers).map(([name, server]) => [name, convert(server)]));
-  const { current, before, after, equal } = jsonManagedUpdate(filePath, rootKey, converted);
+  const { current, before, after, equal } = jsonManagedUpdate(filePath, keyPath, converted);
   if (equal) return { label, status: 'noop', detail: filePath };
   // Drift is judged the same way on a dry run as on --write, so the report predicts what --write
   // will refuse. A dry run that says "planned" for a file --write then rejects is a report that lies.
@@ -204,7 +220,7 @@ function planJsonTarget(label, filePath, rootKey, servers, convert) {
     return { label, status: 'drift', detail: `${filePath}\n    expected: ${after}\n    found:    ${before}` };
   }
   return { label, status: dryRun ? 'planned' : 'written', apply: () => {
-    current[rootKey] = JSON.parse(after);
+    writeKeyPath(current, keyPath, JSON.parse(after));
     mkdirSync(path.dirname(filePath), { recursive: true });
     writeFileSync(filePath, `${JSON.stringify(current, null, 2)}\n`);
   }, detail: filePath };
@@ -214,16 +230,14 @@ function planCodexTarget(label, filePath, servers) {
   const blocks = Object.entries(servers).map(([name, server]) => codexServerBlock(name, server));
   let existing = '';
   if (existsSync(filePath)) existing = readFileSync(filePath, 'utf8');
-  const { before, after } = replaceManagedTomlSections(existing, blocks);
-  if (before === after || (before === '' && !existsSync(filePath) && after === '')) {
-    return { label, status: 'noop', detail: filePath };
-  }
-  if (existing !== '' && before !== '' && before !== after && !force) {
+  const { currentManaged, nextManaged, nextContent } = replaceManagedTomlSections(existing, blocks);
+  if (currentManaged === nextManaged) return { label, status: 'noop', detail: filePath };
+  if (currentManaged !== '' && !force) {
     return { label, status: 'drift', detail: `${filePath}\n    managed section differs from canonical config (use --force)` };
   }
   return { label, status: dryRun ? 'planned' : 'written', apply: () => {
     mkdirSync(path.dirname(filePath), { recursive: true });
-    writeFileSync(filePath, `${after}\n`);
+    writeFileSync(filePath, `${nextContent}\n`);
   }, detail: filePath };
 }
 
@@ -257,9 +271,9 @@ const ownedTargets = rawConfig.mcpTargets ? enabledTargets.filter((name) => rawC
 const plans = [];
 for (const root of repoRoots) {
   const servers = interpolatedServers;
-  if (ownedTargets.includes('claude')) plans.push(planJsonTarget(`claude ${path.relative(hubRoot, root)}`, path.join(root, '.mcp.json'), 'mcpServers', servers, claudeCursorEntry));
-  if (ownedTargets.includes('cursor')) plans.push(planJsonTarget(`cursor ${path.relative(hubRoot, root)}`, path.join(root, '.cursor', 'mcp.json'), 'mcpServers', servers, claudeCursorEntry));
-  if (ownedTargets.includes('opencode')) plans.push(planJsonTarget(`opencode ${path.relative(hubRoot, root)}`, path.join(root, 'opencode.json'), 'mcp', openCodeServers, opencodeEntry));
+  if (ownedTargets.includes('claude')) plans.push(planJsonTarget(`claude ${path.relative(hubRoot, root)}`, path.join(root, '.mcp.json'), ['mcpServers'], servers, claudeCursorEntry));
+  if (ownedTargets.includes('cursor')) plans.push(planJsonTarget(`cursor ${path.relative(hubRoot, root)}`, path.join(root, '.cursor', 'mcp.json'), ['mcpServers'], servers, claudeCursorEntry));
+  if (ownedTargets.includes('opencode')) plans.push(planJsonTarget(`opencode ${path.relative(hubRoot, root)}`, path.join(root, 'opencode.json'), ['mcp', 'servers'], openCodeServers, opencodeEntry));
   if (ownedTargets.includes('codex')) plans.push(planCodexTarget(`codex ${path.relative(hubRoot, root)}`, path.join(root, '.codex', 'config.toml'), servers));
 }
 

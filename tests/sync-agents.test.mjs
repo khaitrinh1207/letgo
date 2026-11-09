@@ -87,6 +87,57 @@ test('mcpTargets keeps a runtime in use without letting this tool write its MCP 
   rmSync(root, { recursive: true, force: true });
 });
 
+test('opencode writes the native V2 mcp.servers shape', () => {
+  const { root, hub } = workspace();
+  const config = JSON.parse(readFileSync(path.join(hub, '_config', 'agents.json'), 'utf8'));
+  config.targets = { claude: false, codex: false, cursor: false, opencode: true };
+  config.mcpTargets = ['opencode'];
+  config.mcpServers.figma = { type: 'http', url: 'https://mcp.example.test/mcp', enabled: false };
+  writeFileSync(path.join(hub, '_config', 'agents.json'), JSON.stringify(config));
+
+  assert.equal(run(root, hub, '--write').status, 0);
+  const written = JSON.parse(readFileSync(path.join(root, 'api', 'opencode.json'), 'utf8'));
+  assert.deepEqual(Object.keys(written), ['mcp'], 'V2 nests servers; a top-level server map is the V1 shape');
+  assert.ok(written.mcp.servers.probe, 'the enabled stdio server is written under mcp.servers');
+  assert.equal(written.mcp.servers.figma.disabled, true, 'enabled:false becomes disabled:true');
+  assert.equal(written.mcp.servers.probe.disabled, undefined, 'an enabled server carries no disabled flag');
+  assert.equal(written.mcp.servers.probe.enabled, undefined, 'the V1 enabled flag never survives');
+  rmSync(root, { recursive: true, force: true });
+});
+
+function codexWorkspace(existingToml) {
+  const { root, hub } = workspace();
+  const config = JSON.parse(readFileSync(path.join(hub, '_config', 'agents.json'), 'utf8'));
+  config.targets = { claude: false, codex: true, cursor: false, opencode: false };
+  config.mcpServers = { remote: { type: 'http', url: 'https://mcp.example.test/mcp' } };
+  writeFileSync(path.join(hub, '_config', 'agents.json'), JSON.stringify(config));
+  const file = path.join(root, 'api', '.codex', 'config.toml');
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, existingToml);
+  return { root, hub, file };
+}
+
+test('a codex config with its own sections is a no-op after --write', () => {
+  const { root, hub, file } = codexWorkspace('[plugins."design@local"]\nenabled = true\n');
+  assert.equal(run(root, hub, '--write').status, 0);
+  const second = run(root, hub);
+  assert.equal(second.status, 0, `stdout was: ${second.stdout}\nstderr was: ${second.stderr}`);
+  assert.match(second.stdout, /\[=\] noop\s+codex api/);
+  assert.match(readFileSync(file, 'utf8'), /\[plugins\."design@local"\]\nenabled = true/, 'unmanaged sections survive');
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('a hand-edited codex mcp_servers section is still reported as drift', () => {
+  const handEdited = '[plugins."design@local"]\nenabled = true\n\n[mcp_servers.remote]\nurl = "https://elsewhere.test/mcp"\n';
+  const { root, hub, file } = codexWorkspace(handEdited);
+  const dry = run(root, hub);
+  assert.equal(dry.status, 2);
+  assert.match(dry.stdout, /\[!\] drift\s+codex api/);
+  assert.equal(run(root, hub, '--write').status, 2);
+  assert.equal(readFileSync(file, 'utf8'), handEdited, 'a drifted file is never overwritten without --force');
+  rmSync(root, { recursive: true, force: true });
+});
+
 test('--write applies the configuration and a second run is a no-op', () => {
   const { root, hub } = workspace();
   assert.equal(run(root, hub, '--write').status, 0);
