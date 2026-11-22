@@ -382,14 +382,18 @@ function importedPaths(file) {
   return imports;
 }
 
-const agentsImportLine = (root, file) => `@${path.relative(path.dirname(path.join(root.path, file)), path.join(root.path, 'AGENTS.md'))}`;
+// Codex reads AGENTS.override.md in place of AGENTS.md in the same directory, so once one exists it
+// holds the instructions every agent there must reach.
+const instructionFile = (root) => (existsSync(path.join(root.path, 'AGENTS.override.md')) ? 'AGENTS.override.md' : 'AGENTS.md');
 
-// A symlink to AGENTS.md or an import of it still delivers AGENTS.md exactly once.
-function forwardsToAgentsMd(root, file) {
+const agentsImportLine = (root, file) => `@${path.relative(path.dirname(path.join(root.path, file)), path.join(root.path, instructionFile(root)))}`;
+
+// A symlink to the instruction file or an import of it still delivers it exactly once.
+function forwardsToInstructions(root, file) {
   const full = path.join(root.path, file);
-  const agents = path.join(root.path, 'AGENTS.md');
-  if (lstatSync(full).isSymbolicLink()) return existsSync(full) && existsSync(agents) && realpathSync(full) === realpathSync(agents);
-  return importedPaths(full).includes(agents);
+  const instructions = path.join(root.path, instructionFile(root));
+  if (lstatSync(full).isSymbolicLink()) return existsSync(full) && existsSync(instructions) && realpathSync(full) === realpathSync(instructions);
+  return importedPaths(full).includes(instructions);
 }
 
 // A file another owner maintains (`unmanagedInstructionFiles`) is left as it is; AGENTS.md then
@@ -399,11 +403,12 @@ function unmanagedWithoutImport(root) {
   const present = presentClaudeFiles(root);
   const unmanaged = present.filter((file) => root.unmanaged.includes(file));
   const undeclaredPresent = present.some((file) => !root.unmanaged.includes(file));
-  if (!unmanaged.length || undeclaredPresent || present.some((file) => forwardsToAgentsMd(root, file))) return [];
+  if (!unmanaged.length || undeclaredPresent || present.some((file) => forwardsToInstructions(root, file))) return [];
+  const instructions = instructionFile(root);
   const remedy = root.unmanaged.includes('CLAUDE.local.md')
-    ? 'keep CLAUDE.local.md undeclared and make its first line @AGENTS.md'
-    : 'add a CLAUDE.local.md whose first line is @AGENTS.md';
-  return [`${root.label}: ${unmanaged.join(', ')} ${unmanaged.length > 1 ? 'are' : 'is'} declared unmanaged, so AGENTS.md reaches Claude Code only if an undeclared instruction file imports it — ${remedy}`];
+    ? `keep CLAUDE.local.md undeclared and make its first line @${instructions}`
+    : `add a CLAUDE.local.md whose first line is @${instructions}`;
+  return [`${root.label}: ${unmanaged.join(', ')} ${unmanaged.length > 1 ? 'are' : 'is'} declared unmanaged, so ${instructions} reaches Claude Code only if an undeclared instruction file imports it — ${remedy}`];
 }
 
 function claudeShadowing(roots) {
@@ -411,14 +416,43 @@ function claudeShadowing(roots) {
   const holders = roots.filter((root) => presentClaudeFiles(root).length);
   for (const root of holders) {
     const managed = presentClaudeFiles(root).filter((candidate) => !root.unmanaged.includes(candidate));
-    for (const file of managed.filter((candidate) => !forwardsToAgentsMd(root, candidate))) {
-      problems.push(`${root.label}: ${file} makes Claude Code read it instead of AGENTS.md — delete it, or make it a symlink to AGENTS.md or a file whose first line is ${agentsImportLine(root, file)}`);
+    const instructions = instructionFile(root);
+    for (const file of managed.filter((candidate) => !forwardsToInstructions(root, candidate))) {
+      problems.push(`${root.label}: ${file} makes Claude Code read it instead of ${instructions} — delete it, or make it a symlink to ${instructions} or a file whose first line is ${agentsImportLine(root, file)}`);
     }
     problems.push(...unmanagedWithoutImport(root));
   }
   for (const root of roots.filter((candidate) => !presentClaudeFiles(candidate).length)) {
     const ancestor = holders.find((holder) => root.path.startsWith(`${holder.path}${path.sep}`));
     if (ancestor) problems.push(`${root.label}: ${ancestor.label} holds ${presentClaudeFiles(ancestor).join(', ')}, so Claude Code reads only CLAUDE.md files here and skips this AGENTS.md — remove the ancestor file`);
+  }
+  return problems;
+}
+
+// Antigravity ignores AGENTS.override.md and rejects workspace symlinks whose resolved path escapes
+// the repository root, so any root with AGENTS.override.md needs a matching in-repo GEMINI.md copy.
+function antigravityOverrides(roots) {
+  const problems = [];
+  for (const root of roots) {
+    const overridePath = path.join(root.path, 'AGENTS.override.md');
+    if (!existsSync(overridePath)) continue;
+    const geminiPath = path.join(root.path, 'GEMINI.md');
+    const stat = lstatSync(geminiPath, { throwIfNoEntry: false });
+    if (!stat) {
+      problems.push(`${root.label}: AGENTS.override.md is ignored by Antigravity — copy it to GEMINI.md (a symlink outside the repository is ignored by Antigravity)`);
+      continue;
+    }
+    if (stat.isSymbolicLink()) {
+      const rootReal = realpathSync(root.path);
+      const targetReal = existsSync(geminiPath) ? realpathSync(geminiPath) : '';
+      if (!targetReal || (targetReal !== rootReal && !targetReal.startsWith(`${rootReal}${path.sep}`))) {
+        problems.push(`${root.label}: GEMINI.md is a symlink resolving outside ${root.label}, which Antigravity ignores — replace it with a real copy of AGENTS.override.md`);
+        continue;
+      }
+    }
+    if (readFileSync(geminiPath, 'utf8') !== readFileSync(overridePath, 'utf8')) {
+      problems.push(`${root.label}: GEMINI.md differs from AGENTS.override.md — update GEMINI.md so Antigravity reads the same instructions`);
+    }
   }
   return problems;
 }
@@ -430,9 +464,10 @@ function unreachableRuntimes() {
   const targets = JSON.parse(readFileSync(configPath, 'utf8')).targets ?? {};
   const roots = instructionRoots();
   const missing = roots
-    .filter((root) => !existsSync(path.join(root.path, 'AGENTS.md')))
+    .filter((root) => !existsSync(path.join(root.path, instructionFile(root))))
     .map((root) => `${root.label}: AGENTS.md is missing, so no runtime loads this hub there`);
   if (targets.claude) missing.push(...claudeShadowing(roots));
+  if (targets.antigravity) missing.push(...antigravityOverrides(roots));
   return missing;
 }
 
@@ -491,9 +526,9 @@ function unbridgedSkills() {
   const result = spawnSync(process.execPath, [syncTool, '--hub', hub], { encoding: 'utf8' });
   if (result.status === 0) return [];
   if (result.status !== 2) return [`skill bridges cannot be checked: ${(result.stderr || result.stdout || String(result.error)).trim()}`];
-  const pendingStates = { plan: 'missing', repair: 'dangling' };
+  const pendingStates = { plan: 'missing', repair: 'dangling', update: 'out of date', prune: 'stale (removed from canonical skills)' };
   return result.stdout.split('\n')
-    .map((line) => line.match(/^\[(plan|repair)\] (.+)$/))
+    .map((line) => line.match(/^\[(plan|repair|update|prune)\] (.+)$/))
     .filter(Boolean)
     .map(([, state, bridge]) => `${bridge}: skill link ${pendingStates[state]}, so that runtime cannot see the skill — run sync-skill-bridges.mjs --write`);
 }

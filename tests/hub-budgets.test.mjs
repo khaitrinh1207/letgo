@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -205,6 +205,31 @@ test('an unmanaged declaration names only the fix that is still possible', () =>
   assert.match(run(bothDeclared.hub, 'doctor').stderr, /api: CLAUDE\.md, CLAUDE\.local\.md are declared unmanaged, so AGENTS\.md reaches Claude Code only if an undeclared instruction file imports it — keep CLAUDE\.local\.md undeclared and make its first line @AGENTS\.md/);
 });
 
+// Codex reads AGENTS.override.md in place of AGENTS.md beside it, so Claude Code must reach that file too.
+test('once AGENTS.override.md exists, a Claude file must forward to it instead of AGENTS.md', () => {
+  const { workspace, hub } = claudeWorkspace();
+  write(workspace, 'api/AGENTS.override.md', '# Filtered API instructions\n');
+  write(workspace, 'api/CLAUDE.local.md', '@AGENTS.md\n');
+  const stale = run(hub, 'doctor');
+  assert.equal(stale.status, 1);
+  assert.match(stale.stderr, /api: CLAUDE\.local\.md makes Claude Code read it instead of AGENTS\.override\.md — delete it, or make it a symlink to AGENTS\.override\.md or a file whose first line is @AGENTS\.override\.md/);
+
+  write(workspace, 'api/CLAUDE.local.md', '@AGENTS.override.md\n');
+  const forwarded = run(hub, 'doctor');
+  assert.equal(forwarded.status, 0, forwarded.stderr);
+});
+
+test('a team-owned CLAUDE.md beside AGENTS.override.md passes once CLAUDE.local.md imports the override', () => {
+  const { workspace, hub } = unmanagedWorkspace(['AGENTS.md', 'CLAUDE.md']);
+  write(workspace, 'api/AGENTS.override.md', '# Filtered API instructions\n');
+  write(workspace, 'api/CLAUDE.md', '@AGENTS.md\n');
+  assert.match(run(hub, 'doctor').stderr, /api: CLAUDE\.md is declared unmanaged, so AGENTS\.override\.md reaches Claude Code only if an undeclared instruction file imports it — add a CLAUDE\.local\.md whose first line is @AGENTS\.override\.md/);
+
+  write(workspace, 'api/CLAUDE.local.md', '@AGENTS.override.md\n');
+  const reached = run(hub, 'doctor');
+  assert.equal(reached.status, 0, reached.stderr);
+});
+
 test('a declared unmanaged file still shadows the AGENTS.md of a repository below it', () => {
   const { workspace, hub } = claudeWorkspace();
   write(hub, '_config/project.json', JSON.stringify({ repositories: [
@@ -223,4 +248,34 @@ test('a CLAUDE.md in the workspace root is reported when a repository below it r
   const result = run(hub, 'doctor');
   assert.equal(result.status, 1);
   assert.match(result.stderr, /api: workspace holds CLAUDE\.md, so Claude Code reads only CLAUDE\.md files here and skips this AGENTS\.md/);
+});
+
+test('when antigravity is enabled and AGENTS.override.md exists, GEMINI.md must be a matching in-repo copy', () => {
+  const { workspace, hub } = unmanagedWorkspace(['AGENTS.md']);
+  write(hub, '_config/agents.json', JSON.stringify({ targets: { antigravity: true } }));
+  write(hub, 'context/override.md', '# Filtered API instructions\n');
+  symlinkSync('../.agents/context/override.md', path.join(workspace, 'api', 'AGENTS.override.md'));
+
+  // Missing GEMINI.md
+  const missing = run(hub, 'doctor');
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /api: AGENTS\.override\.md is ignored by Antigravity/);
+
+  // Symlink resolving outside the repository is also rejected
+  symlinkSync('../.agents/context/override.md', path.join(workspace, 'api', 'GEMINI.md'));
+  const escaped = run(hub, 'doctor');
+  assert.equal(escaped.status, 1);
+  assert.match(escaped.stderr, /api: GEMINI\.md is a symlink resolving outside api/);
+
+  // Drifted real copy is reported
+  rmSync(path.join(workspace, 'api', 'GEMINI.md'));
+  write(workspace, 'api/GEMINI.md', '# Outdated copy\n');
+  const drifted = run(hub, 'doctor');
+  assert.equal(drifted.status, 1);
+  assert.match(drifted.stderr, /api: GEMINI\.md differs from AGENTS\.override\.md/);
+
+  // Matching real copy passes
+  write(workspace, 'api/GEMINI.md', '# Filtered API instructions\n');
+  const ok = run(hub, 'doctor');
+  assert.equal(ok.status, 0, ok.stderr);
 });

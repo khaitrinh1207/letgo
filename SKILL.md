@@ -54,7 +54,15 @@ idempotent and never overwrites an existing file.
 file replaces `AGENTS.md` for Claude Code. Where an older Claude Code must be served, put a
 `CLAUDE.md` whose first line is `@AGENTS.md` in every root instead. `doctor` reports one that does not forward to `AGENTS.md`
 (a symlink, or an `@AGENTS.md` import outside a code fence, resolved from the importing file's own
-directory), and a workspace-root one that hides a repository's `AGENTS.md`. A `CLAUDE.md` another
+directory), and a workspace-root one that hides a repository's `AGENTS.md`. Once a root holds
+`AGENTS.override.md`, which Codex reads in place of `AGENTS.md`, that is the file a Claude file
+must forward to. Antigravity ignores `AGENTS.override.md` and rejects workspace symlinks resolving
+outside the repository root, so when `targets.antigravity` is enabled, `doctor` requires a matching
+in-repo `GEMINI.md` copy beside `AGENTS.override.md`; `sync-agents.mjs` projects Antigravity MCP
+servers into `.agent/plugins/<workspace>/mcp_config.json` (plus `plugin.json`) at the workspace root
+and declared repositories, and `sync-skill-bridges.mjs` mirrors canonical skills into repository
+`.agent/skills/` with a `.letgo-managed` marker while leaving the workspace root on native
+`.agents/skills/`. A `CLAUDE.md` another
 team owns is declared in that repository's `unmanagedInstructionFiles` in `_config/project.json`
 and left untouched; `doctor` then requires an undeclared instruction file there to import
 `AGENTS.md` — normally a `CLAUDE.local.md` whose first line is `@AGENTS.md`, which you keep

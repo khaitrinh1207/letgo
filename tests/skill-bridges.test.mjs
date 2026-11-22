@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { lstatSync, mkdirSync, mkdtempSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -114,5 +114,55 @@ test('doctor reports a bridge the sync tool refuses to touch', () => {
   const result = doctor(hub);
   assert.equal(result.status, 1);
   assert.match(result.stderr, /skill bridges cannot be checked: .*user-owned/);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('antigravity skips the workspace root and mirrors real skill copies into repositories', () => {
+  const { root, hub } = workspace({ repositories: ['source-api'], targets: ['antigravity'] });
+
+  const planned = run(hub);
+  assert.equal(planned.status, 2);
+  assert.doesNotMatch(planned.stdout, /workspace antigravity/);
+  assert.match(planned.stdout, /\[plan\] source-api antigravity sample-skill/);
+
+  assert.equal(run(hub, '--write').status, 0);
+  assert.equal(existsSync(path.join(root, '.agent', 'skills')), false, 'workspace root reads .agents/skills natively');
+
+  const copied = path.join(root, 'source-api', '.agent', 'skills', 'sample-skill');
+  assert.equal(lstatSync(copied).isSymbolicLink(), false, 'Antigravity rejects outside-workspace symlinks');
+  assert.ok(existsSync(path.join(copied, 'SKILL.md')));
+  assert.equal(run(hub).status, 0);
+  assert.equal(doctor(hub).status, 0);
+
+  // Editing canonical SKILL.md triggers update detection and doctor failure until resynced.
+  writeFileSync(path.join(hub, 'skills', 'sample-skill', 'SKILL.md'), '---\nname: sample-skill\ndescription: Updated.\n---\n');
+  const stale = run(hub);
+  assert.equal(stale.status, 2);
+  assert.match(stale.stdout, /\[update\] source-api antigravity sample-skill/);
+  assert.equal(doctor(hub).status, 1);
+
+  assert.equal(run(hub, '--write').status, 0);
+  assert.match(readFileSync(path.join(copied, 'SKILL.md'), 'utf8'), /Updated\./);
+  assert.equal(doctor(hub).status, 0);
+
+  // Removing the canonical skill prunes the managed copy on --write.
+  rmSync(path.join(hub, 'skills', 'sample-skill'), { recursive: true, force: true });
+  const prunePlan = run(hub);
+  assert.equal(prunePlan.status, 2);
+  assert.match(prunePlan.stdout, /\[prune\] source-api antigravity sample-skill/);
+  assert.equal(run(hub, '--write').status, 0);
+  assert.equal(existsSync(copied), false);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('antigravity refuses to overwrite a user-owned skill directory without a managed marker', () => {
+  const { root, hub } = workspace({ repositories: ['source-api'], targets: ['antigravity'] });
+  const target = path.join(root, 'source-api', '.agent', 'skills', 'sample-skill');
+  mkdirSync(target, { recursive: true });
+  writeFileSync(path.join(target, 'SKILL.md'), '---\nname: sample-skill\ndescription: Hand written.\n---\n');
+
+  const result = run(hub, '--write');
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /user-owned and will not be overwritten/);
   rmSync(root, { recursive: true, force: true });
 });

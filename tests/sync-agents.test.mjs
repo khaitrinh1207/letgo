@@ -147,3 +147,68 @@ test('--write applies the configuration and a second run is a no-op', () => {
   assert.match(second.stdout, /0 change\(s\) pending/);
   rmSync(root, { recursive: true, force: true });
 });
+
+test('antigravity writes plugin.json and mcp_config.json in workspace and declared repositories', () => {
+  const { root, hub } = workspace();
+  writeFileSync(path.join(hub, '_config', 'project.json'), JSON.stringify({
+    version: 1,
+    workspace: 'Demo Hub',
+    repositories: [{ id: 'api', path: 'api' }],
+  }));
+  writeFileSync(path.join(hub, '_config', 'agents.json'), JSON.stringify({
+    version: 1,
+    repos: ['.'],
+    targets: { claude: false, codex: false, cursor: false, opencode: false, antigravity: true },
+    mcpTargets: ['antigravity'],
+    mcpServers: {
+      probe: { type: 'stdio', command: '/bin/echo', args: ['hi'], env: { FOO: 'bar' } },
+      remote: { type: 'http', url: 'https://mcp.example.test/mcp' },
+    },
+  }));
+
+  const dry = run(root, hub);
+  assert.equal(dry.status, 2);
+  assert.match(dry.stdout, /planned\s+antigravity/);
+  assert.equal(existsSync(path.join(root, '.agent', 'plugins', 'demo-hub', 'mcp_config.json')), false);
+
+  const applied = run(root, hub, '--write');
+  assert.equal(applied.status, 0, applied.stderr || applied.stdout);
+
+  for (const base of [root, path.join(root, 'api')]) {
+    const pluginDir = path.join(base, '.agent', 'plugins', 'demo-hub');
+    const manifest = JSON.parse(readFileSync(path.join(pluginDir, 'plugin.json'), 'utf8'));
+    assert.equal(manifest.name, 'demo-hub');
+    const mcp = JSON.parse(readFileSync(path.join(pluginDir, 'mcp_config.json'), 'utf8'));
+    assert.deepEqual(mcp.mcpServers.probe, { command: '/bin/echo', args: ['hi'], env: { FOO: 'bar' } });
+    assert.deepEqual(mcp.mcpServers.remote, { url: 'https://mcp.example.test/mcp' });
+  }
+
+  // Hand-editing plugin.json stays preserved while re-running sync stays noop.
+  const rootManifestPath = path.join(root, '.agent', 'plugins', 'demo-hub', 'plugin.json');
+  writeFileSync(rootManifestPath, JSON.stringify({ name: 'demo-hub', displayName: 'Custom Title' }, null, 2));
+  const second = run(root, hub);
+  assert.equal(second.status, 0, second.stderr || second.stdout);
+  assert.equal(JSON.parse(readFileSync(rootManifestPath, 'utf8')).displayName, 'Custom Title');
+
+  // Hand-editing mcp_config.json is reported as drift and refused without --force.
+  const apiMcpPath = path.join(root, 'api', '.agent', 'plugins', 'demo-hub', 'mcp_config.json');
+  writeFileSync(apiMcpPath, JSON.stringify({ mcpServers: { other: { command: '/bin/true' } } }));
+  assert.equal(run(root, hub).status, 2);
+  assert.equal(run(root, hub, '--write').status, 2);
+  assert.equal(run(root, hub, '--write', '--force').status, 0);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('antigravity rejects legacy sse transport loudly', () => {
+  const { root, hub } = workspace();
+  writeFileSync(path.join(hub, '_config', 'agents.json'), JSON.stringify({
+    version: 1,
+    repos: ['api'],
+    targets: { antigravity: true },
+    mcpServers: { legacy: { type: 'sse', url: 'https://mcp.example.test/sse' } },
+  }));
+  const result = run(root, hub);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /sse/i);
+  rmSync(root, { recursive: true, force: true });
+});

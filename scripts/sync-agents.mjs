@@ -19,7 +19,7 @@ configuration file, for the workspace root and every configured repository.
               already differs is reported as drift here too, exactly as --write would refuse it.
   --write     Apply the plan.
   --force     With --write, overwrite a managed section that has drifted.
-  --to a,b    Limit to these runtimes (claude, codex, cursor, opencode).
+  --to a,b    Limit to these runtimes (claude, codex, cursor, opencode, antigravity).
   --root PATH Treat PATH as the workspace root instead of discovering it.
   --hub PATH  Use this hub instead of the nearest .agents above the working directory.
 
@@ -210,8 +210,82 @@ function claudeCursorEntry(server) {
   return entry;
 }
 
+function antigravityEntry(name, server) {
+  if (server.type === 'stdio') {
+    const entry = { command: server.command };
+    if (server.args?.length) entry.args = server.args;
+    if (server.env && Object.keys(server.env).length > 0) entry.env = server.env;
+    return entry;
+  }
+  if (server.type === 'http') {
+    return { url: server.url };
+  }
+  fail(`mcpServers.${name}: Antigravity does not support legacy ${server.type} transport; use streamable http or a stdio bridge.`, 1);
+}
+
+function slugifyPluginName(raw) {
+  const slug = String(raw || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  return slug || 'workspace';
+}
+
+function resolveAntigravityPluginName(hubDir, rootDir) {
+  const projectPath = path.join(hubDir, '_config', 'project.json');
+  if (existsSync(projectPath)) {
+    try {
+      const project = JSON.parse(readFileSync(projectPath, 'utf8'));
+      if (project.workspace) return slugifyPluginName(project.workspace);
+    } catch {
+      // Fall back to workspace folder name if project.json is unreadable.
+    }
+  }
+  return slugifyPluginName(path.basename(rootDir));
+}
+
+function antigravityRoots(hubDir, rootDir, configuredRoots) {
+  const resolved = [...configuredRoots];
+  const seen = new Set(resolved.map((entry) => path.resolve(entry)));
+  // Antigravity stops discovery at each repository's .git root and rejects symlinks resolving
+  // outside a workspace root, so when the workspace root is targeted every declared repository
+  // needs its own in-repo plugin projection too.
+  if (seen.has(path.resolve(rootDir))) {
+    const projectPath = path.join(hubDir, '_config', 'project.json');
+    if (existsSync(projectPath)) {
+      try {
+        const project = JSON.parse(readFileSync(projectPath, 'utf8'));
+        for (const repo of project.repositories ?? []) {
+          const repoRoot = path.resolve(rootDir, repo.path);
+          if (existsSync(repoRoot) && !seen.has(repoRoot)) {
+            seen.add(repoRoot);
+            resolved.push(repoRoot);
+          }
+        }
+      } catch {
+        // Ignore malformed project.json here; hub.mjs doctor owns project.json validation.
+      }
+    }
+  }
+  return resolved;
+}
+
+function planPluginManifest(label, manifestPath, pluginName) {
+  if (existsSync(manifestPath)) return { label, status: 'noop', detail: manifestPath };
+  const manifest = {
+    name: pluginName,
+    description: `Workspace MCP server bundle projected from the ${pluginName} hub.`,
+  };
+  return {
+    label,
+    status: dryRun ? 'planned' : 'written',
+    detail: manifestPath,
+    apply: () => {
+      mkdirSync(path.dirname(manifestPath), { recursive: true });
+      writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+    },
+  };
+}
+
 function planJsonTarget(label, filePath, keyPath, servers, convert) {
-  const converted = Object.fromEntries(Object.entries(servers).map(([name, server]) => [name, convert(server)]));
+  const converted = Object.fromEntries(Object.entries(servers).map(([name, server]) => [name, convert(server, name)]));
   const { current, before, after, equal } = jsonManagedUpdate(filePath, keyPath, converted);
   if (equal) return { label, status: 'noop', detail: filePath };
   // Drift is judged the same way on a dry run as on --write, so the report predicts what --write
@@ -259,15 +333,16 @@ const enabledTargets = Object.entries(rawConfig.targets ?? {})
   .map(([name]) => name)
   .filter((name) => (targetFilters.size > 0 ? targetFilters.has(name) : true));
 const unknownTargets = [...targetFilters].filter((name) => !(name in (rawConfig.targets ?? {})));
-if (unknownTargets.length > 0) fail(`Unknown target(s): ${unknownTargets.join(', ')}. Known: claude, cursor, codex, opencode.`, 1);
+if (unknownTargets.length > 0) fail(`Unknown target(s): ${unknownTargets.join(', ')}. Known: claude, cursor, codex, opencode, antigravity.`, 1);
 
 // WHY: a runtime whose MCP file carries credentials the hub must not hold stays in `targets` (its
 // entry file is still checked) but out of `mcpTargets`, so a secret-free declaration that cannot
 // describe that file never rewrites it.
 const unknownOwned = (rawConfig.mcpTargets ?? []).filter((name) => !(name in (rawConfig.targets ?? {})));
-if (unknownOwned.length > 0) fail(`mcpTargets names unknown runtime(s): ${unknownOwned.join(', ')}. Known: claude, cursor, codex, opencode.`, 1);
+if (unknownOwned.length > 0) fail(`mcpTargets names unknown runtime(s): ${unknownOwned.join(', ')}. Known: claude, cursor, codex, opencode, antigravity.`, 1);
 const ownedTargets = rawConfig.mcpTargets ? enabledTargets.filter((name) => rawConfig.mcpTargets.includes(name)) : enabledTargets;
 
+const hubDir = path.dirname(path.dirname(configPath));
 const plans = [];
 for (const root of repoRoots) {
   const servers = interpolatedServers;
@@ -275,6 +350,15 @@ for (const root of repoRoots) {
   if (ownedTargets.includes('cursor')) plans.push(planJsonTarget(`cursor ${path.relative(hubRoot, root)}`, path.join(root, '.cursor', 'mcp.json'), ['mcpServers'], servers, claudeCursorEntry));
   if (ownedTargets.includes('opencode')) plans.push(planJsonTarget(`opencode ${path.relative(hubRoot, root)}`, path.join(root, 'opencode.json'), ['mcp', 'servers'], openCodeServers, opencodeEntry));
   if (ownedTargets.includes('codex')) plans.push(planCodexTarget(`codex ${path.relative(hubRoot, root)}`, path.join(root, '.codex', 'config.toml'), servers));
+}
+if (ownedTargets.includes('antigravity')) {
+  const pluginName = resolveAntigravityPluginName(hubDir, explicitRoot ?? hubRoot);
+  for (const root of antigravityRoots(hubDir, explicitRoot ?? hubRoot, repoRoots)) {
+    const rel = path.relative(hubRoot, root);
+    const pluginDir = path.join(root, '.agent', 'plugins', pluginName);
+    plans.push(planPluginManifest(`antigravity-manifest ${rel}`, path.join(pluginDir, 'plugin.json'), pluginName));
+    plans.push(planJsonTarget(`antigravity ${rel}`, path.join(pluginDir, 'mcp_config.json'), ['mcpServers'], interpolatedServers, (server, name) => antigravityEntry(name, server)));
+  }
 }
 
 let driftCount = 0;

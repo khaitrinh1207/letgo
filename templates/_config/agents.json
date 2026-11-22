@@ -5,7 +5,8 @@
     "opencode": true,
     "claude": true,
     "cursor": false,
-    "codex": true
+    "codex": true,
+    "antigravity": false
   },
   "mcpServers": {}
 }

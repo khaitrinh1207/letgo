@@ -2,7 +2,7 @@
 
 One shared context hub for every coding agent in a workspace.
 
-If you use more than one agent — Claude Code, Codex, Cursor, OpenCode — each one arrives with no
+If you use more than one agent — Claude Code, Codex, Cursor, OpenCode, Antigravity — each one arrives with no
 memory and reads whatever it happens to find. They drift apart, they re-derive the same facts, and a
 long-running feature ends up documented in three places that disagree. `letgo` builds one directory,
 `.agents/`, that all of them read, and gives it enough structure that it stays true.
