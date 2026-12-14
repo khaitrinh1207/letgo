@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { compact, DRAFT_AGE_DAYS, draftIgnoreProblem, isDraftPath, pruneDrafts, storageFindings } from './compaction.mjs';
 import { checkpoint, history, historyFindings, show } from './history.mjs';
 import { evaluate, search } from './search.mjs';
-import { applyOwnership, legacyNudges, OWNERSHIP_TYPES, ownershipProblems, planOwnership, repositoryOwnership } from './ownership.mjs';
+import { applyOwnership, legacyNudges, OWNERSHIP_TYPES, ownershipFindings, ownershipProblems, planOwnership, repositoryOwnership } from './ownership.mjs';
 
 const args = process.argv.slice(2);
 const option = (name) => {
@@ -358,29 +358,22 @@ function identifierLintFiles(slug, feature) {
 // Claude Code reads AGENTS.md natively (v2.1.277+), but only while none of these files exists in
 // the working directory or above it; once one does, Claude Code reads CLAUDE.md files instead.
 const CLAUDE_INSTRUCTION_FILES = ['CLAUDE.md', 'CLAUDE.local.md', '.claude/CLAUDE.md'];
-// A team-owned AGENTS.md is declared too: the hub cannot shorten it, so its line budget is not reported.
-const UNMANAGED_INSTRUCTION_FILES = [...CLAUDE_INSTRUCTION_FILES, 'AGENTS.md'];
 
+// The workspace root is hub-owned, like a personal repository. A team repository's instruction
+// files belong to its project, so its wiring is checked by `ownershipFindings` instead.
 function instructionRoots() {
   const projectPath = path.join(hub, '_config', 'project.json');
   const workspace = path.dirname(hub);
-  const roots = [{ label: 'workspace', path: workspace, unmanaged: [], ownership: undefined }];
+  const roots = [{ label: 'workspace', path: workspace, ownership: undefined }];
   if (!existsSync(projectPath)) return roots;
   for (const repository of JSON.parse(readFileSync(projectPath, 'utf8')).repositories ?? []) {
     const repoRoot = path.resolve(workspace, repository.path);
-    if (existsSync(repoRoot)) roots.push({ label: repository.path, path: repoRoot, unmanaged: wellFormedUnmanaged(repository) ? repository.unmanagedInstructionFiles ?? [] : [], ownership: repositoryOwnership(repository) });
+    if (existsSync(repoRoot)) roots.push({ label: repository.path, path: repoRoot, ownership: repositoryOwnership(repository) });
   }
   return roots;
 }
 
-const wellFormedUnmanaged = ({ unmanagedInstructionFiles: files }) => files === undefined
-  || (Array.isArray(files) && files.every((file) => UNMANAGED_INSTRUCTION_FILES.includes(file)));
-
-function malformedUnmanagedDeclarations() {
-  return (projectConfig().repositories ?? [])
-    .filter((repository) => !wellFormedUnmanaged(repository))
-    .map((repository) => `${repository.path}: unmanagedInstructionFiles must be a list drawn from ${UNMANAGED_INSTRUCTION_FILES.join(', ')}`);
-}
+const hubOwned = (root) => root.ownership !== 'team';
 
 const presentClaudeFiles = (root) => CLAUDE_INSTRUCTION_FILES.filter((file) => lstatSync(path.join(root.path, file), { throwIfNoEntry: false }));
 
@@ -411,31 +404,15 @@ function forwardsToInstructions(root, file) {
   return importedPaths(full).includes(instructions);
 }
 
-// A file another owner maintains (`unmanagedInstructionFiles`) is left as it is; AGENTS.md then
-// has to arrive through an import in a file the hub controls. An undeclared file that does not
-// import it is already reported on its own.
-function unmanagedWithoutImport(root) {
-  const present = presentClaudeFiles(root);
-  const unmanaged = present.filter((file) => root.unmanaged.includes(file));
-  const undeclaredPresent = present.some((file) => !root.unmanaged.includes(file));
-  if (!unmanaged.length || undeclaredPresent || present.some((file) => forwardsToInstructions(root, file))) return [];
-  const instructions = instructionFile(root);
-  const remedy = root.unmanaged.includes('CLAUDE.local.md')
-    ? `keep CLAUDE.local.md undeclared and make its first line @${instructions}`
-    : `add a CLAUDE.local.md whose first line is @${instructions}`;
-  return [`${root.label}: ${unmanaged.join(', ')} ${unmanaged.length > 1 ? 'are' : 'is'} declared unmanaged, so ${instructions} reaches Claude Code only if an undeclared instruction file imports it — ${remedy}`];
-}
-
+// `roots` are every instruction root; only the hub-owned ones can hold a file that hides AGENTS.md.
 function claudeShadowing(roots) {
   const problems = [];
-  const holders = roots.filter((root) => presentClaudeFiles(root).length);
+  const holders = roots.filter((root) => hubOwned(root) && presentClaudeFiles(root).length);
   for (const root of holders) {
-    const managed = presentClaudeFiles(root).filter((candidate) => !root.unmanaged.includes(candidate));
     const instructions = instructionFile(root);
-    for (const file of managed.filter((candidate) => !forwardsToInstructions(root, candidate))) {
+    for (const file of presentClaudeFiles(root).filter((candidate) => !forwardsToInstructions(root, candidate))) {
       problems.push(`${root.label}: ${file} makes Claude Code read it instead of ${instructions} — delete it, or make it a symlink to ${instructions} or a file whose first line is ${agentsImportLine(root, file)}`);
     }
-    problems.push(...unmanagedWithoutImport(root));
   }
   for (const root of roots.filter((candidate) => !presentClaudeFiles(candidate).length)) {
     const ancestor = holders.find((holder) => root.path.startsWith(`${holder.path}${path.sep}`));
@@ -448,7 +425,7 @@ function claudeShadowing(roots) {
 // the repository root, so any root with AGENTS.override.md needs a matching in-repo GEMINI.md copy.
 function antigravityOverrides(roots) {
   const problems = [];
-  for (const root of roots) {
+  for (const root of roots.filter(hubOwned)) {
     const overridePath = path.join(root.path, 'AGENTS.override.md');
     if (!existsSync(overridePath)) continue;
     const geminiPath = path.join(root.path, 'GEMINI.md');
@@ -566,7 +543,9 @@ function unbridgedSkills() {
 
 function doctor() {
   for (const nudge of legacyNudges(projectConfig())) console.warn(`warning: ${nudge}`);
-  const errors = [...malformedEnvironmentDeclaration(), ...ownershipProblems(projectConfig()), ...malformedUnmanagedDeclarations(), ...unreachableRuntimes(), ...driftedTools(), ...strayTopLevelEntries(), ...unignoredHubEnv(), ...unignoredDrafts(), ...unbridgedSkills()];
+  const wiring = ownershipFindings(hub);
+  for (const warning of wiring.warnings) console.warn(`warning: ${warning}`);
+  const errors = [...malformedEnvironmentDeclaration(), ...ownershipProblems(projectConfig()), ...wiring.errors, ...unreachableRuntimes(), ...driftedTools(), ...strayTopLevelEntries(), ...unignoredHubEnv(), ...unignoredDrafts(), ...unbridgedSkills()];
   const slugs = featureSlugs();
   // A freshly scaffolded hub has no features yet. That is a valid hub, not a failure — failing here
   // would make the first command the scaffold tells a new user to run look like a broken install.
@@ -705,7 +684,7 @@ function duplicateDecisionFindings(slug) {
 
 function instructionBudgetFindings() {
   return instructionRoots()
-    .filter((root) => !root.unmanaged.includes('AGENTS.md'))
+    .filter((root) => root.ownership !== 'team')
     .map((root) => ({ root, file: path.join(root.path, 'AGENTS.md') }))
     .filter(({ file }) => existsSync(file))
     .map(({ root, file }) => ({ root, lines: readFileSync(file, 'utf8').replace(/\n$/, '').split('\n').length }))
@@ -874,9 +853,13 @@ function lint() {
       degrees.set(edge.from, (degrees.get(edge.from) ?? 0) + 1);
       degrees.set(edge.to, (degrees.get(edge.to) ?? 0) + 1);
     }
+    // A team overlay source is read through the generated overlay files, not through hub links.
+    const overlaySources = new Set((projectConfig().repositories ?? [])
+      .filter((repository) => repositoryOwnership(repository) === 'team')
+      .map((repository) => (repository.overlay ?? `context/${repository.id}/overlay.md`).replace(/\.md$/, '')));
     // `verification/raw-index.md` is reached by its conventional path, which `compact` writes.
     for (const [id, degree] of degrees) {
-      if (degree > 0 || routed.has(id) || id.startsWith('skills/') || isDraftPath(id) || retiredDocument(id) || id.endsWith('/verification/raw-index')) continue;
+      if (degree > 0 || routed.has(id) || overlaySources.has(id) || id.startsWith('skills/') || isDraftPath(id) || retiredDocument(id) || id.endsWith('/verification/raw-index')) continue;
       findings.push({ severity: 'maintenance', message: `${id}.md is an orphan: no route reaches it and no document links to it` });
     }
   }

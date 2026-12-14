@@ -125,8 +125,7 @@ test('a scaffolded hub passes doctor, so its own top-level layout is what doctor
   const workspace = mkdtempSync(path.join(tmpdir(), 'letgo-clean-'));
   gitRepoIn(workspace, 'api');
   gitRepoIn(workspace, 'web');
-  // Personal: doctor does not yet understand the generated team overlays (a later task teaches it).
-  assert.equal(runScaffold(workspace, ['--ownership', 'personal']).status, 0);
+  assert.equal(runScaffold(workspace).status, 0);
   const tools = path.join(workspace, '.agents', '_tools');
   const doctor = spawnSync(process.execPath, [path.join(tools, 'hub.mjs'), 'doctor'], { encoding: 'utf8' });
   assert.equal(doctor.status, 0, doctor.stderr);
@@ -259,6 +258,18 @@ test('--repos entries may carry :team or :personal, and the flag only fills the 
   assert.equal(existsSync(path.join(api, 'AGENTS.md')), false);
   assert.ok(existsSync(path.join(web, 'AGENTS.md')));
   assert.ok(existsSync(path.join(docs, 'AGENTS.md')));
+});
+
+test('a freshly scaffolded mixed hub passes doctor with no errors', () => {
+  const workspace = mkdtempSync(path.join(tmpdir(), 'letgo-own-mixed-doctor-'));
+  gitRepoIn(workspace, 'a');
+  gitRepoIn(workspace, 'b');
+  const result = scaffoldWith(workspace, ['--repos', 'a:team,b:personal']);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+
+  const doctor = spawnSync(process.execPath, [path.join(workspace, '.agents', '_tools', 'hub.mjs'), 'doctor'], { encoding: 'utf8' });
+  assert.equal(doctor.status, 0, doctor.stderr);
+  assert.doesNotMatch(doctor.stderr, /^- /m);
 });
 
 test('an unknown ownership type exits 2 with usage and writes nothing', () => {

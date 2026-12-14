@@ -316,6 +316,75 @@ export function planOwnership(hub, repoId, type, { overlay } = {}) {
   return [...(type === 'team' ? planTeam(context) : planPersonal(context)), ...planHubLinkExclude(context), ...planConfig(context, type, overlay)];
 }
 
+// Doctor's view of the wiring: a dry plan for the repository's recorded type, so doctor and
+// `ownership --apply` share one definition of correct. No message advises changing a file the
+// project tracks; a tracked path is reported as something the hub leaves unchanged.
+const TRACKED_MARK = ' is tracked by the project; ';
+const TOO_LARGE_PATTERN = /\((\d+) bytes\) is too large to embed/;
+
+const STALE_REASONS = {
+  'AGENTS.override.md': 'its copy of AGENTS.md or of the overlay source no longer matches',
+  'GEMINI.md': 'its copy of the overlay source is stale',
+  'CLAUDE.local.md': 'its imports are stale',
+  'opencode.json': 'its overlay entry is stale',
+};
+
+function teamFindings(hub, repository, actions) {
+  const errors = [];
+  const warnings = [];
+  const fix = `hub.mjs ownership ${repository.id} team --apply`;
+  for (const action of actions) {
+    const name = path.basename(action.path);
+    if (action.kind === 'exclude') errors.push(`${repository.path}: ${action.path} is not excluded from git, so it shows as untracked — run ${fix}`);
+    else if (action.kind === 'write') {
+      const state = existsSync(action.file) ? `is out of date (${STALE_REASONS[name] ?? 'its content no longer matches the overlay source'})` : 'is missing';
+      errors.push(`${repository.path}: ${action.path} ${state} — run ${fix}`);
+    } else if (action.kind === 'skip' && action.reason.includes(TRACKED_MARK)) {
+      errors.push(`${repository.path}: ${action.reason}; the hub leaves it unchanged`);
+    } else if (action.kind === 'skip') warnings.push(`${repository.path}: ${action.reason}`);
+  }
+  const override = path.join(path.dirname(hub), repository.path, 'AGENTS.override.md');
+  const written = actions.find((action) => action.kind === 'write' && action.file === override)?.content;
+  const text = written ?? (existsSync(override) ? readFileSync(override, 'utf8') : '');
+  const tooLarge = isGenerated(text) ? TOO_LARGE_PATTERN.exec(text) : null;
+  if (tooLarge) {
+    const limit = readJson(path.join(hub, '_config', 'agents.json'), {}).codexProjectDocMaxBytes ?? CODEX_DEFAULT_MAX_BYTES;
+    warnings.push(`${repository.path}: AGENTS.md is ${tooLarge[1]} bytes, over Codex's project_doc_max_bytes (${limit}), so AGENTS.override.md only names it instead of embedding it — raise project_doc_max_bytes in the Codex config and codexProjectDocMaxBytes in _config/agents.json to embed it`);
+  }
+  return { errors, warnings };
+}
+
+function personalFindings(repository, actions) {
+  const leftovers = actions.filter((action) => action.kind === 'remove').map((action) => action.path);
+  if (!leftovers.length) return { errors: [], warnings: [] };
+  return { errors: [`${repository.path}: ${leftovers.join(', ')} not needed for a personal repository — hub.mjs ownership ${repository.id} personal --apply removes them`], warnings: [] };
+}
+
+export function ownershipFindings(hub) {
+  const findings = { errors: [], warnings: [] };
+  let config;
+  try {
+    config = readJson(path.join(hub, '_config', 'project.json'), {});
+  } catch {
+    return findings; // an unreadable project.json is reported elsewhere
+  }
+  for (const repository of config.repositories ?? []) {
+    if (!existsSync(path.resolve(path.dirname(hub), repository.path))) continue;
+    const type = repositoryOwnership(repository);
+    let actions;
+    try {
+      actions = planOwnership(hub, repository.id, type);
+    } catch (error) {
+      if (type === 'team') findings.warnings.push(`${repository.path}: the hub wiring was not checked (${error.message.split('\n')[0]})`);
+      continue;
+    }
+    const found = type === 'team' ? teamFindings(hub, repository, actions) : personalFindings(repository, actions);
+    findings.errors.push(...found.errors);
+    findings.warnings.push(...found.warnings);
+  }
+  return findings;
+}
+
 function appendExclude(file, line) {
   const current = existsSync(file) ? readFileSync(file, 'utf8') : '';
   if (current.split('\n').includes(line)) return;

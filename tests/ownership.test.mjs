@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { spawnSync } from 'node:child_process';
-import { OWNERSHIP_TYPES, applyOwnership, legacyNudges, ownershipProblems, planOwnership, repositoryOwnership } from '../scripts/ownership.mjs';
+import { OWNERSHIP_TYPES, applyOwnership, legacyNudges, ownershipFindings, ownershipProblems, planOwnership, repositoryOwnership } from '../scripts/ownership.mjs';
 
 // The operator's own git config (a global excludesfile, signing) must not decide these results.
 process.env.GIT_CONFIG_GLOBAL = '/dev/null';
@@ -92,6 +92,7 @@ function ownershipWorkspace({ tracked = { 'AGENTS.md': PROJECT_RULES }, untracke
     mkdirSync(path.join(hub, 'context', 'api'), { recursive: true });
     writeFileSync(path.join(hub, 'context', 'api', 'overlay.md'), overlay);
   }
+  writeFileSync(path.join(workspace, 'AGENTS.md'), '# Workspace rules\n');
   const repo = path.join(workspace, 'api');
   mkdirSync(repo);
   git(repo, 'init', '-q');
@@ -550,4 +551,132 @@ test('ownership refuses a repository that is not a git repository', () => {
   renameSync(path.join(repo, '.git'), path.join(repo, 'git-moved'));
   assert.throws(() => planOwnership(hub, 'api', 'team'), /git/);
   assert.ok(!existsSync(path.join(repo, 'CLAUDE.local.md')));
+});
+
+// ---- Doctor checks per type ----
+
+const FIX = 'hub.mjs ownership api team --apply';
+const teamWorkspace = (options = {}) => ownershipWorkspace({ repository: { ownership: 'team' }, ...options });
+const ADVICE = /\b(edit|delete|remove|replace|rewrite|modify)\b|add an? (@)?import|first line is @/i;
+
+test('team: a missing overlay is an error naming the exact apply command', () => {
+  const { hub } = teamWorkspace();
+  const result = doctor(hub);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /api\/CLAUDE\.local\.md is missing/);
+  assert.ok(result.stderr.includes(FIX), result.stderr);
+});
+
+test('team: a correctly wired repository passes doctor, with and without an existing CLAUDE.md', () => {
+  for (const tracked of [{ 'AGENTS.md': PROJECT_RULES }, { 'AGENTS.md': PROJECT_RULES, 'CLAUDE.md': '# Claude only\n' }]) {
+    const { hub } = teamWorkspace({ tracked });
+    apply(hub, 'team');
+    const result = doctor(hub);
+    assert.equal(result.status, 0, result.stderr);
+  }
+});
+
+test('team: ownershipFindings returns errors and warnings from the same plan apply uses', () => {
+  const { hub } = teamWorkspace();
+  assert.ok(ownershipFindings(hub).errors.length > 0);
+  apply(hub, 'team');
+  assert.deepEqual(ownershipFindings(hub), { errors: [], warnings: [] });
+});
+
+test('team: an overlay tracked by git is an error that leaves the file alone', () => {
+  const { hub, repo } = teamWorkspace({ tracked: { 'AGENTS.md': PROJECT_RULES, 'GEMINI.md': '# Project gemini\n' } });
+  apply(hub, 'team');
+  const result = doctor(hub);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /api: GEMINI\.md is tracked by the project; Antigravity cannot receive hub rules here without editing it/);
+  assert.equal(read(repo, 'GEMINI.md'), '# Project gemini\n');
+});
+
+test('team: an overlay that is not excluded from git is an error', () => {
+  const { hub, repo } = teamWorkspace();
+  apply(hub, 'team');
+  writeFileSync(path.join(repo, '.git', 'info', 'exclude'), '');
+  const result = doctor(hub);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /api\/CLAUDE\.local\.md is not excluded from git/);
+  assert.ok(result.stderr.includes(FIX));
+});
+
+test('team: a stale embedded AGENTS.md copy is an error naming the refresh command', () => {
+  const { hub, repo } = teamWorkspace();
+  apply(hub, 'team');
+  writeFileSync(path.join(repo, 'AGENTS.md'), `${PROJECT_RULES}\nOne more rule.\n`);
+  const result = doctor(hub);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /api\/AGENTS\.override\.md is out of date/);
+  assert.ok(result.stderr.includes(FIX));
+  apply(hub, 'team');
+  assert.equal(doctor(hub).status, 0);
+});
+
+test('team: a stale GEMINI.md copy and a stale opencode entry are errors', () => {
+  const { hub, repo } = teamWorkspace();
+  apply(hub, 'team');
+  writeFileSync(path.join(repo, 'GEMINI.md'), `${read(repo, 'GEMINI.md')}drift\n`);
+  writeFileSync(path.join(repo, '.opencode', 'opencode.json'), '{"instructions": []}\n');
+  const result = doctor(hub);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /api\/GEMINI\.md is out of date/);
+  assert.match(result.stderr, /api\/\.opencode\/opencode\.json is out of date/);
+});
+
+test('team: an AGENTS.md over the Codex limit is a warning with the byte count and the config hint', () => {
+  const { hub } = teamWorkspace({ tracked: { 'AGENTS.md': `# Rules\n${'- a rule\n'.repeat(200)}` }, agents: { codexProjectDocMaxBytes: 1000 } });
+  apply(hub, 'team');
+  const result = doctor(hub);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /api: AGENTS\.md is 1808 bytes, over Codex's project_doc_max_bytes \(1000\)/);
+});
+
+test('personal: a CLAUDE.md that does not forward to AGENTS.md is reported', () => {
+  const { hub } = ownershipWorkspace({ repository: { ownership: 'personal' }, tracked: { 'AGENTS.md': PROJECT_RULES, 'CLAUDE.md': '# Other rules\n' } });
+  const result = doctor(hub);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /api: CLAUDE\.md makes Claude Code read it instead of AGENTS\.md/);
+});
+
+test('personal: leftover generated overlays are reported with the command that removes them', () => {
+  const { hub } = ownershipWorkspace({ repository: { ownership: 'team' } });
+  apply(hub, 'team');
+  writeFileSync(path.join(hub, '_config', 'project.json'), `${JSON.stringify({ repositories: [{ id: 'api', path: 'api', ownership: 'personal' }] })}\n`);
+  const result = doctor(hub);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /not needed for a personal repository — hub\.mjs ownership api personal --apply removes them/);
+  assert.equal(ownershipCli(hub, 'api', 'personal', '--apply').status, 0);
+  assert.equal(doctor(hub).status, 0);
+});
+
+// A team repository's tracked files belong to the project: no message may tell anyone to change them.
+test('no doctor or lint message for a team repository advises changing a tracked file', () => {
+  const tracked = { 'AGENTS.md': PROJECT_RULES, 'CLAUDE.md': '# Team claude\n' };
+  const messages = [];
+  const collect = (hub) => {
+    const { errors, warnings } = ownershipFindings(hub);
+    messages.push(...errors, ...warnings);
+    for (const command of [['doctor'], ['lint']]) {
+      const result = spawnSync(process.execPath, [cli, '--hub', hub, ...command], { encoding: 'utf8' });
+      messages.push(...`${result.stdout}\n${result.stderr}`.split('\n'));
+    }
+  };
+
+  const bare = teamWorkspace({ tracked });
+  collect(bare.hub);
+  apply(bare.hub, 'team');
+  writeFileSync(path.join(bare.repo, 'AGENTS.md'), `${PROJECT_RULES}\nMore.\n`);
+  collect(bare.hub);
+
+  const trackedOverlays = teamWorkspace({ tracked: { ...tracked, 'GEMINI.md': '# g\n', 'AGENTS.override.md': '# o\n', 'CLAUDE.local.md': '# l\n', '.opencode/opencode.json': '{}\n' } });
+  collect(trackedOverlays.hub);
+
+  const large = teamWorkspace({ tracked, agents: { codexProjectDocMaxBytes: 10 } });
+  apply(large.hub, 'team');
+  collect(large.hub);
+
+  assert.ok(messages.some((message) => message.includes('hub.mjs ownership api team --apply')), 'the scan saw the doctor messages');
+  assert.deepEqual(messages.filter((message) => ADVICE.test(message)), []);
 });
