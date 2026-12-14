@@ -457,6 +457,33 @@ test('a failed git rm --cached reports which files already moved', () => {
   assert.match(result.stderr, /work\/01-r\/draft\/qc\/shot\.png/);
 });
 
+test('compact --apply moves nothing while the index holds unrelated staged changes', () => {
+  const hub = hubFixture();
+  write(hub, '.gitignore', 'draft/\n');
+  write(hub, 'plans/sample-feature/work/01-r/qc/shot.png', 'png');
+  write(hub, 'plans/_topic/notes.md', '# Notes\n');
+  commitAll(hub);
+  write(hub, 'plans/_topic/notes.md', '# Notes\n\nStaged by another agent.\n');
+  spawnSync('git', ['-C', hub, 'add', 'plans/_topic/notes.md']);
+  const result = run(hub, 'compact', 'sample-feature', '--apply');
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /staged/);
+  assert.ok(existsSync(path.join(hub, 'plans/sample-feature/work/01-r/qc/shot.png')), 'nothing moved');
+  assert.equal(existsSync(path.join(hub, 'plans/sample-feature/verification/raw-index.md')), false);
+});
+
+test('a failed git rm --cached tells the owner how to finish by hand, not with a bare checkpoint', () => {
+  const hub = hubFixture();
+  write(hub, '.gitignore', 'draft/\n');
+  write(hub, 'plans/sample-feature/work/01-r/draft/a.json', '{}');
+  commitAll(hub);
+  writeFileSync(path.join(hub, '.git', 'index.lock'), '');
+  const result = run(hub, 'compact', 'sample-feature', '--apply');
+  assert.notEqual(result.status, 0);
+  assert.doesNotMatch(result.stderr, /hub\.mjs checkpoint/);
+  assert.match(result.stderr, /git rm --cached/);
+});
+
 test('lint does not flag the draft paths that raw-index.md itself lists', () => {
   const hub = hubFixture();
   write(hub, '.gitignore', 'draft/\n');

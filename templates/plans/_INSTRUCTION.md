@@ -164,8 +164,8 @@ document budget: split them at H2 into `topics/`.
 
 In order:
 
-1. Update `_tools` by re-running scaffold. It never overwrites an existing file, so the rest is a
-   hand merge.
+1. Re-run scaffold: it replaces the `_tools` copies but never overwrites any other existing file,
+   so the rest is a hand merge.
 2. Merge the new lines into the existing files: `draft/` and `.sdd/` in `.gitignore` (`doctor`
    prints the line when it is missing), `draft/` in `.ignore`, spec 6 in `plans/_INSTRUCTION.md`,
    the draft paragraph in the hub README, and the draft line in the workspace `AGENTS.md`.

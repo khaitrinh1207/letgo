@@ -131,7 +131,7 @@ function lastCommitHolding(hub, relative) {
 
 function appendToIndex(hub, slug, candidates) {
   const index = path.join(hub, 'plans', slug, 'verification', 'raw-index.md');
-  const header = `# Raw verification data moved to draft/\n\nRaw files moved to git-ignored draft/; the last commit holding each is listed; draft/ is pruned after ${budgets(hub).draftDays} days.\n`;
+  const header = `# Raw verification data moved to draft/\n\nRaw files moved to git-ignored draft/; the last commit holding each is listed; draft/ is prunable after ${budgets(hub).draftDays} days.\n`;
   const spec5Header = /^# Raw verification data kept in hub history\n\n(?:.+\n)*/;
   const current = existsSync(index) ? readFileSync(index, 'utf8').replace(/\n*$/, '\n').replace(spec5Header, header) : header;
   const section = [
@@ -167,6 +167,8 @@ export function compact(hub, slug, { apply }) {
   }
   const problem = draftIgnoreProblem(hub);
   if (problem) throw new Error('draft/ is not git-ignored, so compaction moved nothing; add draft/ to .gitignore first');
+  const alreadyStaged = hasHistory(hub) ? git(hub, ['diff', '--cached', '--name-only']) : '';
+  if (alreadyStaged) throw new Error(`the index already holds staged changes (${listPaths(alreadyStaged.split('\n'))}), so compaction moved nothing; commit or unstage them first`);
   const moving = candidates.filter((candidate) => !candidate.untrack);
   const taken = moving.find((candidate) => existsSync(path.join(hub, candidate.target)));
   if (taken) throw new Error(`${taken.target} already exists, so compaction moved nothing.`);
@@ -185,7 +187,7 @@ export function compact(hub, slug, { apply }) {
   try {
     for (const candidate of untracked) git(hub, ['rm', '--cached', '-q', '--', candidate.relative]);
   } catch (error) {
-    throw new Error(`git rm --cached failed (${error.message}); ${moving.length} file(s) already moved to draft/ (${listPaths(moving.map((entry) => entry.target))}) and are not yet recorded in raw-index.md or committed — run hub.mjs checkpoint once git works, and untrack ${listPaths(untracked.map((entry) => entry.relative))} by hand`);
+    throw new Error(`git rm --cached failed (${error.message}); ${moving.length} file(s) already moved to draft/ (${listPaths(moving.map((entry) => entry.target))}), and raw-index.md does not list them yet. Once git works, finish by hand: git rm --cached the originals of the moved files and ${listPaths(untracked.map((entry) => entry.relative))}, then commit only those paths (a bare checkpoint would also commit unrelated changes)`);
   }
   appendToIndex(hub, slug, candidates);
   if (hasHistory(hub)) {
