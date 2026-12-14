@@ -75,8 +75,16 @@ function git(root, gitArgs) {
 function trackedLookup(root) {
   const ignoreCase = spawnSync('git', ['-C', root, 'config', '--get', 'core.ignorecase'], { encoding: 'utf8' }).stdout.trim() === 'true';
   const fold = (rel) => (ignoreCase ? rel.toLowerCase() : rel);
-  const tracked = new Set(git(root, ['ls-files', '-z']).split('\0').filter(Boolean).map(fold));
-  return (rel) => tracked.has(fold(rel));
+  const list = git(root, ['ls-files', '-z']).split('\0').filter(Boolean).map(fold);
+  const tracked = new Set(list);
+  const isTracked = (rel) => tracked.has(fold(rel));
+  // `touches`: the path, a tracked parent, or anything tracked beneath it — writing or replacing it would change tracked content.
+  isTracked.touches = (rel) => {
+    const key = fold(rel);
+    const parents = key.split('/').slice(0, -1).map((_, index, all) => all.slice(0, index + 1).join('/'));
+    return tracked.has(key) || parents.some((parent) => tracked.has(parent)) || list.some((file) => file.startsWith(`${key}/`));
+  };
+  return isTracked;
 }
 
 // Worktrees share one exclude file, in the common git directory.
@@ -400,6 +408,38 @@ export function ownershipFindings(hub) {
     findings.warnings.push(...found.warnings);
   }
   return findings;
+}
+
+// For the sync tools: null unless `repoRoot` is a declared, readable git repository of type team.
+// `touchesTracked(file)` says a path (absolute) is tracked, sits under a tracked path or holds tracked
+// files; `exclude(file)` adds the path to the repository's exclude file, anchored like ownership's own lines.
+export function teamRepositoryGuard(hub, repoRoot) {
+  const workspace = path.dirname(hub);
+  const config = (() => {
+    try {
+      return readJson(path.join(hub, '_config', 'project.json'), {});
+    } catch {
+      return {};
+    }
+  })();
+  const resolved = path.resolve(repoRoot);
+  const repository = (config.repositories ?? []).find((entry) => typeof entry.path === 'string' && path.resolve(workspace, entry.path) === resolved);
+  if (!repository || repositoryOwnership(repository) !== 'team' || !existsSync(resolved)) return null;
+  let isTracked;
+  let excludePath;
+  let prefix;
+  try {
+    isTracked = trackedLookup(resolved);
+    excludePath = excludeFile(resolved);
+    prefix = git(resolved, ['rev-parse', '--show-prefix']).trim();
+  } catch {
+    return null;
+  }
+  const rel = (file) => toPosix(path.relative(resolved, file));
+  return {
+    touchesTracked: (file) => isTracked.touches(rel(file)),
+    exclude: (file) => appendExclude(excludePath, `/${gitignoreLiteral(`${prefix}${rel(file)}`)}`),
+  };
 }
 
 function appendExclude(file, line) {

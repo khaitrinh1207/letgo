@@ -2,6 +2,7 @@
 
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { teamRepositoryGuard } from './ownership.mjs';
 
 const args = process.argv.slice(2);
 const flag = (name) => args.includes(name);
@@ -381,27 +382,43 @@ if (unknownOwned.length > 0) fail(`mcpTargets names unknown runtime(s): ${unknow
 const ownedTargets = rawConfig.mcpTargets ? enabledTargets.filter((name) => rawConfig.mcpTargets.includes(name)) : enabledTargets;
 
 const plans = [];
+// INVARIANT: in a team repository a path git tracks is never written; what is written is git-excluded.
+const guards = new Map();
+function guardFor(root) {
+  if (!guards.has(root)) guards.set(root, teamRepositoryGuard(hubDir, root));
+  return guards.get(root);
+}
+function guarded(root, file, build) {
+  const guard = guardFor(root);
+  if (!guard) return build();
+  if (guard.touchesTracked(file)) return { status: 'skipped', detail: `${path.relative(hubRoot, file)} is tracked by the project; skipped` };
+  const plan = build();
+  if (plan.status !== 'planned' && plan.status !== 'written') return plan;
+  const apply = plan.apply;
+  return { ...plan, detail: `${plan.detail}\n    (also added to the repository's git exclude file)`, apply: () => { apply(); guard.exclude(file); } };
+}
 for (const root of repoRoots) {
   const servers = interpolatedServers;
-  if (ownedTargets.includes('claude')) plans.push(planJsonTarget(`claude ${path.relative(hubRoot, root)}`, path.join(root, '.mcp.json'), ['mcpServers'], servers, claudeCursorEntry));
-  if (ownedTargets.includes('cursor')) plans.push(planJsonTarget(`cursor ${path.relative(hubRoot, root)}`, path.join(root, '.cursor', 'mcp.json'), ['mcpServers'], servers, claudeCursorEntry));
-  if (ownedTargets.includes('opencode')) plans.push(planJsonTarget(`opencode ${path.relative(hubRoot, root)}`, path.join(root, 'opencode.json'), ['mcp', 'servers'], openCodeServers, opencodeEntry));
-  if (ownedTargets.includes('codex')) plans.push(planCodexTarget(`codex ${path.relative(hubRoot, root)}`, path.join(root, '.codex', 'config.toml'), servers));
+  const where = path.relative(hubRoot, root);
+  if (ownedTargets.includes('claude')) plans.push(guarded(root, path.join(root, '.mcp.json'), () => planJsonTarget(`claude ${where}`, path.join(root, '.mcp.json'), ['mcpServers'], servers, claudeCursorEntry)));
+  if (ownedTargets.includes('cursor')) plans.push(guarded(root, path.join(root, '.cursor', 'mcp.json'), () => planJsonTarget(`cursor ${where}`, path.join(root, '.cursor', 'mcp.json'), ['mcpServers'], servers, claudeCursorEntry)));
+  if (ownedTargets.includes('opencode')) plans.push(guarded(root, path.join(root, 'opencode.json'), () => planJsonTarget(`opencode ${where}`, path.join(root, 'opencode.json'), ['mcp', 'servers'], openCodeServers, opencodeEntry)));
+  if (ownedTargets.includes('codex')) plans.push(guarded(root, path.join(root, '.codex', 'config.toml'), () => planCodexTarget(`codex ${where}`, path.join(root, '.codex', 'config.toml'), servers)));
 }
 if (ownedTargets.includes('antigravity')) {
   const pluginName = resolveAntigravityPluginName(hubDir, explicitRoot ?? hubRoot);
   for (const root of antigravityRoots(hubDir, explicitRoot ?? hubRoot, repoRoots)) {
     const rel = path.relative(hubRoot, root);
     const pluginDir = path.join(root, '.agent', 'plugins', pluginName);
-    plans.push(planPluginManifest(`antigravity-manifest ${rel}`, path.join(pluginDir, 'plugin.json'), pluginName));
-    plans.push(planJsonTarget(`antigravity ${rel}`, path.join(pluginDir, 'mcp_config.json'), ['mcpServers'], interpolatedServers, (server, name) => antigravityEntry(name, server)));
+    plans.push(guarded(root, path.join(pluginDir, 'plugin.json'), () => planPluginManifest(`antigravity-manifest ${rel}`, path.join(pluginDir, 'plugin.json'), pluginName)));
+    plans.push(guarded(root, path.join(pluginDir, 'mcp_config.json'), () => planJsonTarget(`antigravity ${rel}`, path.join(pluginDir, 'mcp_config.json'), ['mcpServers'], interpolatedServers, (server, name) => antigravityEntry(name, server))));
   }
 }
 
 let driftCount = 0;
 for (const plan of plans) {
-  const icon = { noop: '=', written: '+', planned: '~', drift: '!' }[plan.status];
-  console.log(`[${icon}] ${plan.status.padEnd(7)} ${plan.label} → ${plan.detail}`);
+  const icon = { noop: '=', written: '+', planned: '~', drift: '!', skipped: '-' }[plan.status];
+  console.log(`[${icon}] ${plan.status.padEnd(7)} ${plan.label ? `${plan.label} → ` : ''}${plan.detail}`);
   if (plan.status === 'drift') driftCount += 1;
   if (!dryRun && plan.apply) plan.apply();
 }

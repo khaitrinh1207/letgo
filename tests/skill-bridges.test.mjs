@@ -155,6 +155,55 @@ test('antigravity skips the workspace root and mirrors real skill copies into re
   rmSync(root, { recursive: true, force: true });
 });
 
+// A3: team repositories keep what git tracks, and what is written there is git-excluded.
+const gitIn = (dir, ...gitArgs) => spawnSync('git', ['-C', dir, ...gitArgs], { encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' } });
+
+function teamWorkspace({ targets = ['claude'], ownership } = {}) {
+  const { root, hub } = workspace({ repositories: ['source-api'], targets });
+  const config = JSON.parse(readFileSync(path.join(hub, '_config', 'project.json'), 'utf8'));
+  if (ownership) config.repositories[0].ownership = ownership;
+  writeFileSync(path.join(hub, '_config', 'project.json'), JSON.stringify(config));
+  const repo = path.join(root, 'source-api');
+  gitIn(repo, 'init', '--quiet');
+  mkdirSync(path.join(repo, '.claude', 'skills', 'sample-skill'), { recursive: true });
+  writeFileSync(path.join(repo, '.claude', 'skills', 'sample-skill', 'SKILL.md'), 'project skill\n');
+  gitIn(repo, 'add', '.claude');
+  gitIn(repo, 'commit', '--quiet', '-m', 'seed');
+  return { root, hub, repo };
+}
+
+test('a team repository keeps a tracked skill path, reports it, and excludes the bridges it creates', () => {
+  const { root, hub, repo } = teamWorkspace({ targets: ['claude', 'codex'] });
+  const dry = run(hub);
+  assert.match(dry.stdout, /source-api\/\.claude\/skills\/sample-skill is tracked by the project; skipped/);
+  const result = run(hub, '--write');
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(path.join(repo, '.claude', 'skills', 'sample-skill', 'SKILL.md'), 'utf8'), 'project skill\n');
+  assert.ok(lstatSync(path.join(repo, '.codex', 'skills', 'sample-skill')).isSymbolicLink());
+  const exclude = readFileSync(path.join(repo, '.git', 'info', 'exclude'), 'utf8').split('\n');
+  assert.ok(exclude.includes('/.codex/skills/sample-skill'), exclude.join('|'));
+  assert.ok(!exclude.some((line) => line.includes('.claude')));
+  assert.equal(gitIn(repo, 'status', '--porcelain').stdout, '');
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('a team repository never replaces a tracked copy directory, while a personal one keeps today behaviour', () => {
+  const team = teamWorkspace({ targets: ['antigravity'] });
+  mkdirSync(path.join(team.repo, '.agent', 'skills', 'sample-skill'), { recursive: true });
+  writeFileSync(path.join(team.repo, '.agent', 'skills', 'sample-skill', 'SKILL.md'), 'tracked copy\n');
+  gitIn(team.repo, 'add', '.agent');
+  gitIn(team.repo, 'commit', '--quiet', '-m', 'copy');
+  const result = run(team.hub, '--write');
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /\.agent\/skills\/sample-skill is tracked by the project; skipped/);
+  assert.equal(readFileSync(path.join(team.repo, '.agent', 'skills', 'sample-skill', 'SKILL.md'), 'utf8'), 'tracked copy\n');
+  rmSync(team.root, { recursive: true, force: true });
+
+  const personal = teamWorkspace({ ownership: 'personal' });
+  assert.equal(run(personal.hub, '--write').status, 1, 'the tracked real directory is user-owned and refused as before');
+  rmSync(personal.root, { recursive: true, force: true });
+});
+
 test('antigravity refuses to overwrite a user-owned skill directory without a managed marker', () => {
   const { root, hub } = workspace({ repositories: ['source-api'], targets: ['antigravity'] });
   const target = path.join(root, 'source-api', '.agent', 'skills', 'sample-skill');

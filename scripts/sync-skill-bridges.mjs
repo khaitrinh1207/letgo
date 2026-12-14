@@ -2,6 +2,7 @@
 
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { teamRepositoryGuard } from './ownership.mjs';
 
 const args = process.argv.slice(2);
 const option = (name) => {
@@ -142,30 +143,44 @@ function inspectStaleCopies({ root, runtime, skillsDirectory, activeSkills }) {
 }
 
 for (const root of roots) {
+  const guard = teamRepositoryGuard(hub, root.path);
+  // INVARIANT: in a team repository a path git tracks is never written or removed; what is written is git-excluded.
+  const inspecting = (inspect) => (entry) => {
+    if (guard?.touchesTracked(entry.target)) return { state: 'skip', ...entry };
+    return { ...inspect(entry), guard };
+  };
+  const inspectLink = inspecting(inspectSymlink);
+  const inspectCopyTarget = inspecting(inspectCopy);
   for (const runtime of runtimeTargets) {
     if (runtime.skipWorkspaceRoot && root.isWorkspaceRoot) continue;
     const skillsDirectory = path.join(root.path, runtime.directory, 'skills');
     if (runtime.mode === 'copy') {
       for (const skill of skills) {
-        operations.push(inspectCopy({ root: root.label, runtime: runtime.label, skill, target: path.join(skillsDirectory, skill), source: path.join(canonical, skill) }));
+        operations.push(inspectCopyTarget({ root: root.label, runtime: runtime.label, skill, target: path.join(skillsDirectory, skill), source: path.join(canonical, skill) }));
       }
-      operations.push(...inspectStaleCopies({ root: root.label, runtime: runtime.label, skillsDirectory, activeSkills: skills }));
+      operations.push(...inspectStaleCopies({ root: root.label, runtime: runtime.label, skillsDirectory, activeSkills: skills })
+        .map((operation) => (guard?.touchesTracked(operation.target) ? { ...operation, state: 'skip' } : { ...operation, guard })));
       continue;
     }
     if (runtime.bridgesWholeDirectory) {
-      operations.push(inspectSymlink({ root: root.label, runtime: runtime.label, skill: '(all skills)', target: skillsDirectory, source: canonical }));
+      operations.push(inspectLink({ root: root.label, runtime: runtime.label, skill: '(all skills)', target: skillsDirectory, source: canonical }));
       continue;
     }
     for (const skill of skills) {
-      operations.push(inspectSymlink({ root: root.label, runtime: runtime.label, skill, target: path.join(skillsDirectory, skill), source: path.join(canonical, skill) }));
+      operations.push(inspectLink({ root: root.label, runtime: runtime.label, skill, target: path.join(skillsDirectory, skill), source: path.join(canonical, skill) }));
     }
   }
 }
 
 const labels = { create: 'plan', repair: 'repair', update: 'update', prune: 'prune', noop: 'noop' };
 for (const operation of operations) {
+  if (operation.state === 'skip') {
+    console.log(`[skip] ${path.relative(workspace, operation.target)} is tracked by the project; skipped`);
+    continue;
+  }
   console.log(`[${labels[operation.state]}] ${operation.root} ${operation.runtime} ${operation.skill}`);
   if (!shouldWrite || operation.state === 'noop') continue;
+  if (operation.guard && operation.state !== 'prune') operation.guard.exclude(operation.target);
   if (operation.mode === 'copy') {
     if (operation.state === 'prune') {
       rmSync(operation.target, { recursive: true, force: true });
@@ -197,6 +212,6 @@ for (const operation of operations) {
   }
 }
 
-const pending = operations.filter((entry) => entry.state !== 'noop').length;
+const pending = operations.filter((entry) => entry.state !== 'noop' && entry.state !== 'skip').length;
 console.log(`${shouldWrite ? 'Applied' : 'Dry run'}: ${pending} bridge(s)`);
 if (!shouldWrite && pending > 0) process.exitCode = 2;

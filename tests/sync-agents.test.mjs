@@ -148,6 +148,50 @@ test('--write applies the configuration and a second run is a no-op', () => {
   rmSync(root, { recursive: true, force: true });
 });
 
+// A3: a team repository's tracked files are never touched, and what is written there is git-excluded.
+const gitIn = (dir, ...gitArgs) => spawnSync('git', ['-C', dir, ...gitArgs], { encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' } });
+
+function gitWorkspace({ ownership } = {}) {
+  const { root, hub } = workspace();
+  writeFileSync(path.join(hub, '_config', 'project.json'), JSON.stringify({ repositories: [{ id: 'api', path: 'api', ...(ownership ? { ownership } : {}) }] }));
+  writeFileSync(path.join(hub, '_config', 'agents.json'), JSON.stringify({
+    version: 1, repos: ['api'], targets: { claude: true, cursor: true, codex: false, opencode: false },
+    mcpServers: { probe: { type: 'stdio', command: '/bin/echo', args: ['hi'] } },
+  }));
+  gitIn(path.join(root, 'api'), 'init', '--quiet');
+  writeFileSync(path.join(root, 'api', '.mcp.json'), '{"mcpServers":{"own":{"type":"stdio","command":"x"}}}\n');
+  gitIn(path.join(root, 'api'), 'add', '.mcp.json');
+  gitIn(path.join(root, 'api'), 'commit', '--quiet', '-m', 'seed');
+  return { root, hub };
+}
+
+test('a team repository keeps its tracked MCP file and excludes the files sync-agents does write', () => {
+  const { root, hub } = gitWorkspace();
+  const dry = run(root, hub);
+  assert.match(dry.stdout, /api\/\.mcp\.json is tracked by the project; skipped/);
+  assert.match(dry.stdout, /cursor api/);
+  assert.equal(existsSync(path.join(root, 'api', '.cursor', 'mcp.json')), false);
+  const before = readFileSync(path.join(root, 'api', '.mcp.json'), 'utf8');
+  const result = run(root, hub, '--write', '--force');
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(path.join(root, 'api', '.mcp.json'), 'utf8'), before);
+  assert.ok(existsSync(path.join(root, 'api', '.cursor', 'mcp.json')));
+  const exclude = readFileSync(path.join(root, 'api', '.git', 'info', 'exclude'), 'utf8');
+  assert.ok(exclude.split('\n').includes('/.cursor/mcp.json'), exclude);
+  assert.doesNotMatch(exclude, /\.mcp\.json/);
+  assert.equal(gitIn(path.join(root, 'api'), 'status', '--porcelain').stdout, '');
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('a personal repository still has its tracked MCP file managed', () => {
+  const { root, hub } = gitWorkspace({ ownership: 'personal' });
+  const result = run(root, hub, '--write', '--force');
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stdout, /tracked by the project/);
+  assert.match(readFileSync(path.join(root, 'api', '.mcp.json'), 'utf8'), /probe/);
+  rmSync(root, { recursive: true, force: true });
+});
+
 test('antigravity writes plugin.json and mcp_config.json in workspace and declared repositories', () => {
   const { root, hub } = workspace();
   writeFileSync(path.join(hub, '_config', 'project.json'), JSON.stringify({
