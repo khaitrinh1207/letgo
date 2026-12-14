@@ -26,6 +26,7 @@ test('scaffold separates workspace instructions from the shared agent hub', () =
   assert.equal(result.status, 0, result.stderr || result.stdout);
   assert.equal(readFileSync(path.join(workspace, 'AGENTS.md'), 'utf8').includes('ShopFlow'), true);
   assert.equal(readFileSync(path.join(workspace, '.agents', 'README.md'), 'utf8').includes('agent-only'), true);
+  assert.match(readFileSync(path.join(workspace, '.agents', '.gitignore'), 'utf8'), /^\.env\.agents$/m);
   assert.equal(readFileSync(path.join(workspace, '.agents', 'context', 'api', 'README.md'), 'utf8').includes('api'), true);
   assert.equal(readFileSync(path.join(workspace, '.agents', 'context', 'web', 'README.md'), 'utf8').includes('web'), true);
   assert.equal(readFileSync(path.join(workspace, '.agents', 'docs', 'registry.yml'), 'utf8').includes('provider'), true);
@@ -142,5 +143,34 @@ test('scaffold is idempotent and preserves existing workspace instructions', () 
   assert.equal(rerun.status, 0, rerun.stderr || rerun.stdout);
   assert.match(readFileSync(agentsPath, 'utf8'), /Human-owned addition\./);
   assert.match(rerun.stdout, /\[skip \] AGENTS\.md/);
+});
+
+// The workspace defaults to the current directory, so a flag the parser ignores turns a request for
+// usage into a hub written wherever the caller happened to stand — once, into the skill folder itself.
+function runInEmptyDirectory(args) {
+  const cwd = mkdtempSync(path.join(tmpdir(), 'letgo-cli-'));
+  const result = spawnSync(process.execPath, [scaffold, ...args], { cwd, encoding: 'utf8' });
+  return { result, written: existsSync(path.join(cwd, 'AGENTS.md')) || existsSync(path.join(cwd, '.agents')) };
+}
+
+for (const flag of ['--help', '-h']) {
+  test(`scaffold ${flag} prints usage and writes nothing`, () => {
+    const { result, written } = runInEmptyDirectory([flag]);
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /Usage: .*scaffold\.mjs/);
+    assert.match(result.stdout, /--workspace/);
+    assert.equal(written, false);
+  });
+}
+
+test('scaffold refuses an unknown option or a missing value instead of scaffolding into the current directory', () => {
+  for (const args of [['--workspce', '/tmp/x'], ['--workspace']]) {
+    const { result, written } = runInEmptyDirectory(args);
+
+    assert.notEqual(result.status, 0, `${args.join(' ')} should fail`);
+    assert.match(result.stderr, /--workspce|--workspace/);
+    assert.equal(written, false, `${args.join(' ')} wrote a hub`);
+  }
 });
 

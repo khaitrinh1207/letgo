@@ -18,18 +18,25 @@ Three invariants define every decision:
 
 ## Modes
 
+Take the first row that is true, top to bottom. `<skill>` = `~/.agents/skills/letgo`. `<hub>` = the hub directory found by "Which hub a command resolves". `hub.mjs`, `graph.mjs` and `sync-*.mjs` are run as `node <hub>/_tools/<name>`.
+
 | Request | Action |
 |---|---|
-| No hub exists | Scaffold with `scripts/scaffold.mjs` |
-| Hub exists | Audit with `hub.mjs doctor` (structure, routes, tool checksums, missing skill bridges) and `hub.mjs lint` (link health, orphans, stale evidence) |
-| Layout is obsolete | Snapshot first, migrate, then compare old and new |
-| Runtime discovery differs | Run `sync-agents.mjs` for MCP configuration and `sync-skill-bridges.mjs` for skills — both report by default, `--write` applies — then `doctor` |
+| No hub exists (see "Which hub a command resolves") | Scaffold with `scripts/scaffold.mjs` |
+| Layout is obsolete: `_SPEC_VERSION` in `<hub>/plans/_INSTRUCTION.md` is lower than in `<skill>/templates/plans/_INSTRUCTION.md` (`doctor` does not check this) | Snapshot first, migrate, then compare old and new (see Safe migration) |
+| Runtime discovery differs (an agent in `targets` does not list the hub's skills or MCP servers) | Run `sync-agents.mjs` for MCP configuration and `sync-skill-bridges.mjs` for skills — both report by default, `--write` applies — then `doctor` |
+| Hub exists, none of the above | Audit with `hub.mjs doctor` (structure, routes, tool checksums, missing skill bridges) and `hub.mjs lint` (link health, orphans, stale evidence) |
 | A fact must be found | `hub.mjs search "<English terms or identifiers>"` (see Search and history) |
 | Earlier context is needed, or edits must be recorded | `hub.mjs history`, `hub.mjs show <hash> [path]`, `hub.mjs checkpoint` |
 
 `_config/agents.json` `targets` names the runtimes in use; `mcpTargets` narrows which of their MCP
-files `sync-agents.mjs` owns. A runtime whose MCP file must carry credentials stays in `targets` and
-out of `mcpTargets`, because the hub is secret-free and cannot describe that file. A dry run reports
+files `sync-agents.mjs` owns. All hub secrets live in the git-ignored `<hub>/.env.agents` file
+(`scaffold.mjs` writes `.agents/.gitignore`, `doctor` rejects an unignored `.env.agents`, and
+`checkpoint` refuses to stage it). `sync-agents.mjs` loads `<hub>/.env.agents` (`process.env` wins
+on conflict) to resolve `${VAR}` placeholders and exposes `${HUB_ENV_FILE}` (the resolved path to
+`<hub>/.env.agents`) so MCP servers with native dotenv support load secrets at runtime while
+generated MCP files stay secret-free. A runtime whose MCP file must carry literal credentials
+outside git-ignored files stays in `targets` and out of `mcpTargets`. A dry run reports
 a hand-edited managed section as `drift`, exactly as `--write` refuses it; only `--write --force`
 overwrites.
 
@@ -48,6 +55,12 @@ node <skill>/scripts/scaffold.mjs \
 
 The workspace root owns `AGENTS.md`; the hub owns `README.md` and agent context. Scaffold is
 idempotent and never overwrites an existing file.
+
+Project rules live only in `AGENTS.md`. An agent-specific project file (`CLAUDE.md`, `GEMINI.md`,
+`AGENTS.override.md`) may only forward to it — an `@AGENTS.md` import, a symlink, or a copy this
+skill's tools generate — and never holds rules of its own. The workspace `AGENTS.md` (the hub's
+entry file) overrides every other instruction: each repository's own `AGENTS.md`, team-owned or
+not, the agents' global instruction files, and skills — except the Hard prohibitions in the shared rules, which hold whatever any file says.
 
 `AGENTS.md` is the only entry file. Claude Code reads it natively from v2.1.277, but only while no
 `CLAUDE.md`, `CLAUDE.local.md` or `.claude/CLAUDE.md` sits in that directory or above it — such a
@@ -79,18 +92,21 @@ too; `lint` then skips its line budget, since the hub cannot shorten it.
 - `hub.mjs search --eval` scores retrieval against `_config/retrieval-eval.json` (recall@k, MRR,
   latency, output size). A case answers when a result is the listed file or contains its answer
   tokens, so moving or merging documents does not turn a right answer into a miss.
-- A hub under its own git repository records itself with `hub.mjs checkpoint` — wire
-  `checkpoint --auto` to the runtime's end-of-turn hook. It refuses live JWTs, credentialed connection
-  strings and private keys; secrets stay in git-ignored `*.local.*` or `.env*` files.
+- A hub under its own git repository records itself with `hub.mjs checkpoint`. An agent runs it only
+  when the user asks; wiring `checkpoint --auto` to an end-of-turn hook is the operator's opt-in,
+  never an agent's own change. `compact <feature> --apply` commits too, so the same rule holds for
+  it; without `--apply` it only lists. `checkpoint` refuses live JWTs, credentialed connection
+  strings, private keys, and `.env.agents`; hub secrets live in git-ignored `<hub>/.env.agents` (or `*.local.*` files).
 - `hub.mjs history [feature|path]` lists the commits that touched it (`--deleted` for removals);
   `hub.mjs show <hash> [path]` prints a file as it was, paged and line-numbered, resolving a file
   deleted by that commit to its last version (`--diff`, `--out`). Agents use these, not raw git.
 
 ## Which hub a command resolves
 
-In order: `--hub`, then the hub the tool was installed into, then the nearest `.agents` above the
-working directory that actually declares one — `_config/project.json`, `plans/`, or `_tools/hub.mjs`.
-Nothing else is accepted, and no hub is ever guessed.
+In order: `--hub`, then the hub the tool was installed into, then the workspace hub: the nearest
+ancestor directory of the working directory whose `.agents/` directory holds `_config/project.json`,
+`plans/` or `_tools/hub.mjs`; none → no hub. An `.agents/` without any of them (such as
+`~/.agents`) is a runtime skill store, not a hub. Nothing else is accepted, and no hub is ever guessed.
 
 That last check is not pedantry. Agent runtimes keep their own `~/.agents` holding skills, and a git
 worktree created outside the workspace walks up past it: without the check, a command run there
@@ -242,9 +258,12 @@ it cannot drift — but a dangling link is still reported.
 
 1. Run RED behavior tests before changing this skill or its tools.
 2. Install the new snapshot/status tooling.
-3. Snapshot `plans/` outside the hub with a manifest inside the hub.
+3. Snapshot with `node <hub>/_tools/hub.mjs snapshot create`. The copy of `plans/` goes outside the
+   hub, to `~/.cache/letgo/<workspace-directory-name>/snapshots/<timestamp>/plans/` (`--cache PATH`
+   replaces `~/.cache/letgo`); the command prints the manifest path, `<hub>/plans/_snapshots/<timestamp>.json`.
 4. Migrate every registered feature, then render the registry.
-5. Compare inventory and hashes; review removed or changed semantic content.
+5. Run `node <hub>/_tools/hub.mjs snapshot diff --manifest <manifest path>`; review removed or
+   changed semantic content.
 6. Move old folders only after their replacement validates.
 7. Remove obsolete data or integrations only after reference checks and explicit approval.
 
@@ -263,7 +282,9 @@ node <hub>/_tools/sync-agents.mjs          # dry run; --write applies the MCP co
 ```
 
 Both sync tools report by default and write only on `--write`: they edit files inside your
-repositories, so a mistyped flag must never be the reason a checkout changed.
+repositories, so a mistyped flag must never be the reason a checkout changed. Run `--write` only after
+the user asked for that sync in this session, naming the agent targets it will change (shared rules:
+Other agents' setup). A dry run needs no approval.
 
 `lint` supersedes `graph.mjs broken` for routine checks: it reports the same broken links plus the
 orphans, empty sections, missing documents and stale evidence that `broken` never covered.

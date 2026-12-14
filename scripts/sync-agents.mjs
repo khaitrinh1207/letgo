@@ -27,6 +27,10 @@ agents.json \`targets\` lists the runtimes in use; an optional \`mcpTargets\` ar
 them have their MCP file written by this tool. A runtime whose MCP file must carry credentials the
 hub cannot hold is left out of \`mcpTargets\` and maintained by hand.
 
+Hub secrets live in \`<hub>/.env.agents\` (git-ignored). \${VAR} placeholders resolve from
+\`process.env\` first, then \`<hub>/.env.agents\`; \${HUB_ENV_FILE} resolves to the path of
+\`<hub>/.env.agents\` so MCP servers with native dotenv support can load secrets at runtime.
+
 Writing is opt-in: this tool edits files inside your repositories, so an unrecognised flag
 must never be the reason one of them changed.`;
 
@@ -65,27 +69,59 @@ function fail(message, code) {
   process.exit(code);
 }
 
-function interpolateEnv(value) {
+function parseDotEnv(content) {
+  const vars = {};
+  for (const rawLine of content.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const line = trimmed.startsWith('export ') ? trimmed.slice(7).trim() : trimmed;
+    const eq = line.indexOf('=');
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim();
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
+    let value = line.slice(eq + 1).trim();
+    if (value.startsWith('"') && value.endsWith('"') && value.length >= 2) {
+      value = value.slice(1, -1).replace(/\\n/g, '\n').replace(/\\r/g, '\r').replace(/\\t/g, '\t').replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+    } else if (value.startsWith("'") && value.endsWith("'") && value.length >= 2) {
+      value = value.slice(1, -1);
+    } else {
+      const commentIndex = value.search(/\s+#/);
+      if (commentIndex >= 0) value = value.slice(0, commentIndex).trimEnd();
+    }
+    vars[key] = value;
+  }
+  return vars;
+}
+
+function loadHubEnv(hubDir) {
+  const envPath = path.join(hubDir, '.env.agents');
+  const fileVars = existsSync(envPath) ? parseDotEnv(readFileSync(envPath, 'utf8')) : {};
+  return { envPath, env: { ...fileVars, ...process.env, HUB_ENV_FILE: envPath } };
+}
+
+function interpolateEnv(value, envMap, envPath) {
   return value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, name) => {
-    if (!(name in process.env)) fail(`Environment variable ${name} is not set; refusing to sync.`, 1);
-    return process.env[name];
+    if (!(name in envMap)) fail(`Environment variable ${name} is not set in process.env or ${envPath}; refusing to sync.`, 1);
+    return envMap[name];
   });
 }
 
-function deepInterpolate(value) {
-  if (typeof value === 'string') return interpolateEnv(value);
-  if (Array.isArray(value)) return value.map(deepInterpolate);
+function deepInterpolate(value, envMap, envPath) {
+  if (typeof value === 'string') return interpolateEnv(value, envMap, envPath);
+  if (Array.isArray(value)) return value.map((item) => deepInterpolate(item, envMap, envPath));
   if (value && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, deepInterpolate(item)]));
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, deepInterpolate(item, envMap, envPath)]));
   }
   return value;
 }
 
-function deepOpenCodeTemplates(value) {
-  if (typeof value === 'string') return value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, '{env:$1}');
-  if (Array.isArray(value)) return value.map(deepOpenCodeTemplates);
+function deepOpenCodeTemplates(value, envPath) {
+  if (typeof value === 'string') {
+    return value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, name) => (name === 'HUB_ENV_FILE' ? envPath : `{env:${name}}`));
+  }
+  if (Array.isArray(value)) return value.map((item) => deepOpenCodeTemplates(item, envPath));
   if (value && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, deepOpenCodeTemplates(item)]));
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, deepOpenCodeTemplates(item, envPath)]));
   }
   return value;
 }
@@ -322,8 +358,10 @@ const repoRoots = (rawConfig.repos?.length ? rawConfig.repos : ['.']).map((entry
   path.resolve(explicitRoot ?? hubRoot, entry),
 );
 
-const interpolatedServers = deepInterpolate(rawConfig.mcpServers);
-const openCodeServers = deepOpenCodeTemplates(rawConfig.mcpServers);
+const hubDir = path.dirname(path.dirname(configPath));
+const { envPath: hubEnvPath, env: resolvedEnv } = loadHubEnv(hubDir);
+const interpolatedServers = deepInterpolate(rawConfig.mcpServers, resolvedEnv, hubEnvPath);
+const openCodeServers = deepOpenCodeTemplates(rawConfig.mcpServers, hubEnvPath);
 
 const targetFilters = new Set(
   (onlyTarget ? onlyTarget.split(',').map((entry) => entry.trim()) : []).filter(Boolean),
@@ -342,7 +380,6 @@ const unknownOwned = (rawConfig.mcpTargets ?? []).filter((name) => !(name in (ra
 if (unknownOwned.length > 0) fail(`mcpTargets names unknown runtime(s): ${unknownOwned.join(', ')}. Known: claude, cursor, codex, opencode, antigravity.`, 1);
 const ownedTargets = rawConfig.mcpTargets ? enabledTargets.filter((name) => rawConfig.mcpTargets.includes(name)) : enabledTargets;
 
-const hubDir = path.dirname(path.dirname(configPath));
 const plans = [];
 for (const root of repoRoots) {
   const servers = interpolatedServers;

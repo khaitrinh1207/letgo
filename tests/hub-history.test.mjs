@@ -137,9 +137,26 @@ test('show reads an earlier version with line numbers, resolves deleted files, p
 
 test('doctor accepts the hub history entries at the top level', () => {
   const hub = hubFixture();
-  writeFileSync(path.join(hub, '.gitignore'), 'plugins/\n');
+  writeFileSync(path.join(hub, '.gitignore'), 'plugins/\n.env.agents\n');
   writeFileSync(path.join(hub, '.ignore'), '**/*.jsonl\n');
+  writeFileSync(path.join(hub, '.env.agents'), 'API_KEY=local-secret\n');
   rmSync(path.join(hub, 'plans', 'sample-feature'), { recursive: true });
   const result = run(hub, 'doctor');
   assert.equal(result.status, 0, result.stderr);
+});
+
+test('doctor flags an unignored .env.agents and checkpoint refuses to commit it', () => {
+  const hub = hubFixture();
+  rmSync(path.join(hub, 'plans', 'sample-feature'), { recursive: true });
+  writeFileSync(path.join(hub, '.env.agents'), 'CF_ACCESS_CLIENT_SECRET=not-a-jwt-but-still-secret\n');
+
+  const doctorResult = run(hub, 'doctor');
+  assert.notEqual(doctorResult.status, 0, 'doctor must reject unignored .env.agents in a git-tracked hub');
+  assert.match(doctorResult.stderr, /\.env\.agents/);
+
+  const cpResult = run(hub, 'checkpoint', '--message', 'Must refuse env file');
+  assert.equal(cpResult.status, 1);
+  assert.match(cpResult.stderr, /\.env\.agents/);
+  const staged = spawnSync('git', ['-C', hub, 'diff', '--cached', '--name-only'], { encoding: 'utf8' }).stdout.trim();
+  assert.equal(staged, '', 'refused checkpoint must leave nothing staged');
 });

@@ -62,8 +62,8 @@ node .agents/_tools/hub.mjs lint
 ```
 
 **Find by content, read any earlier version.** `search` ranks every hub document with BM25 and prints
-the best sections with line ranges; `checkpoint` commits the hub to its own git history (run it from
-an end-of-turn hook), and `history` / `show` read any earlier state back without raw git commands.
+the best sections with line ranges; `checkpoint` commits the hub to its own git history (on request,
+or from an end-of-turn hook the operator chooses to wire), and `history` / `show` read any earlier state back without raw git commands.
 
 ```bash
 node .agents/_tools/hub.mjs search "deploy order export organizing reporting"
@@ -74,8 +74,9 @@ node .agents/_tools/hub.mjs show <hash> plans/<feature>/current-context.md
 
 ## Install
 
-Copy this directory to wherever your agent runtime discovers skills — for Claude Code that is
-`~/.claude/skills/letgo/` or `<project>/.claude/skills/letgo/`. Then ask your agent to bootstrap a
+Copy this directory to wherever your agent runtime discovers skills — the shared
+`~/.agents/skills/letgo/` that most runtimes read, or a runtime-specific folder such as
+`~/.claude/skills/letgo/`. Then ask your agent to bootstrap a
 hub, or run the scaffold directly:
 
 ```bash

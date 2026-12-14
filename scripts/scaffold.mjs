@@ -7,11 +7,40 @@ import { fileURLToPath } from 'node:url';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const templatesDir = path.resolve(scriptDir, '..', 'templates');
-const args = process.argv.slice(2);
-const option = (name) => {
-  const index = args.indexOf(name);
-  return index >= 0 ? args[index + 1] : undefined;
-};
+const VALUE_OPTIONS = ['--workspace', '--hub', '--project', '--repos'];
+const USAGE = `Usage: node scaffold.mjs --workspace <root> [--hub <root>/.agents] [--project <name>] [--repos a,b]
+
+Writes AGENTS.md at the workspace root and the .agents hub; never overwrites an existing file.
+  --workspace  workspace root (default: current directory)
+  --hub        hub directory (default: <workspace>/.agents)
+  --project    project name (default: workspace folder name)
+  --repos      comma-separated repository folders under the workspace`;
+
+// The workspace defaults to the current directory, so an option this parser silently ignored would
+// write a hub wherever the caller stood. Anything unrecognised stops the run before a file is touched.
+function parseArgs(argv) {
+  if (argv.includes('--help') || argv.includes('-h')) {
+    console.log(USAGE);
+    process.exit(0);
+  }
+  const options = {};
+  for (let index = 0; index < argv.length; index += 2) {
+    const name = argv[index];
+    const value = argv[index + 1];
+    if (!VALUE_OPTIONS.includes(name)) fail(`unknown option ${name}`);
+    if (value === undefined || value.startsWith('--')) fail(`${name} needs a value`);
+    options[name] = value;
+  }
+  return options;
+}
+
+function fail(message) {
+  console.error(`scaffold: ${message}\n\n${USAGE}`);
+  process.exit(2);
+}
+
+const parsed = parseArgs(process.argv.slice(2));
+const option = (name) => parsed[name];
 
 const workspace = path.resolve(option('--workspace') ?? process.cwd());
 const hub = path.resolve(option('--hub') ?? path.join(workspace, '.agents'));
@@ -122,6 +151,7 @@ mkdirSync(hub, { recursive: true });
 let created = 0;
 created += writeIfMissing(workspace, 'AGENTS.md', render('AGENTS.md.tmpl'));
 created += writeIfMissing(hub, 'README.md', render('hub-README.md.tmpl'));
+created += writeIfMissing(hub, '.gitignore', '.env.agents\n*.local.*\n');
 created += writeIfMissing(hub, 'plans/_INSTRUCTION.md', render('plans/_INSTRUCTION.md'));
 created += writeIfMissing(hub, 'plans/_SCHEMA.md', render('plans/_SCHEMA.md'));
 created += writeIfMissing(hub, 'plans/_REGISTRY.md', render('plans/_REGISTRY.md'));

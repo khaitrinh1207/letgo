@@ -507,7 +507,18 @@ function driftedTools() {
 
 // Everything the frame scaffolds or generates. A project declares its own additions in
 // `_config/project.json` `topLevelExtensions`; anything else at the top level is a stray.
-const frameTopLevel = ['README.md', 'context', 'plans', 'memories', 'docs', 'environments', 'releases', 'skills', 'scripts', '_config', '_tools', '_graph.json', '.git', '.gitignore', '.ignore'];
+const frameTopLevel = ['README.md', 'context', 'plans', 'memories', 'docs', 'environments', 'releases', 'skills', 'scripts', '_config', '_tools', '_graph.json', '.git', '.gitignore', '.ignore', '.env.agents'];
+
+function unignoredHubEnv() {
+  const envFile = path.join(hub, '.env.agents');
+  if (!existsSync(envFile)) return [];
+  const top = spawnSync('git', ['-C', hub, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' });
+  if (top.status !== 0) return [];
+  const repoRoot = top.stdout.trim();
+  const check = spawnSync('git', ['-C', repoRoot, 'check-ignore', '-q', envFile], { encoding: 'utf8' });
+  if (check.status === 0) return [];
+  return [`.env.agents holds hub secrets but is not git-ignored in ${repoRoot} — add .env.agents to .gitignore`];
+}
 
 function strayTopLevelEntries() {
   const allowed = new Set([...frameTopLevel, ...(projectConfig().topLevelExtensions ?? [])]);
@@ -534,7 +545,7 @@ function unbridgedSkills() {
 }
 
 function doctor() {
-  const errors = [...malformedEnvironmentDeclaration(), ...malformedUnmanagedDeclarations(), ...unreachableRuntimes(), ...driftedTools(), ...strayTopLevelEntries(), ...unbridgedSkills()];
+  const errors = [...malformedEnvironmentDeclaration(), ...malformedUnmanagedDeclarations(), ...unreachableRuntimes(), ...driftedTools(), ...strayTopLevelEntries(), ...unignoredHubEnv(), ...unbridgedSkills()];
   const slugs = featureSlugs();
   // A freshly scaffolded hub has no features yet. That is a valid hub, not a failure — failing here
   // would make the first command the scaffold tells a new user to run look like a broken install.

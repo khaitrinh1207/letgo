@@ -212,3 +212,56 @@ test('antigravity rejects legacy sse transport loudly', () => {
   assert.match(result.stderr, /sse/i);
   rmSync(root, { recursive: true, force: true });
 });
+
+test('sync-agents loads variables from <hub>/.env.agents with process.env winning and resolves HUB_ENV_FILE', () => {
+  const { root, hub } = workspace();
+  writeFileSync(path.join(hub, '.env.agents'), [
+    '# Hub secrets',
+    'export HUB_API_TOKEN="from-hub-env"',
+    "SINGLE_QUOTED='value with spaces'",
+    'OVERRIDDEN_VAR=from-file',
+  ].join('\n') + '\n');
+  writeFileSync(path.join(hub, '_config', 'agents.json'), JSON.stringify({
+    version: 1,
+    repos: ['api'],
+    targets: { claude: true, codex: false, cursor: false, opencode: true, antigravity: true },
+    mcpServers: {
+      probe: {
+        type: 'stdio',
+        command: '/bin/echo',
+        args: ['hi'],
+        env: {
+          API_TOKEN: '${HUB_API_TOKEN}',
+          NOTE: '${SINGLE_QUOTED}',
+          WINNER: '${OVERRIDDEN_VAR}',
+          ENV_FILE: '${HUB_ENV_FILE}',
+        },
+      },
+    },
+  }));
+
+  const result = spawnSync(process.execPath, [cli, '--root', root, '--hub', hub, '--write'], {
+    encoding: 'utf8',
+    cwd: root,
+    env: { ...process.env, OVERRIDDEN_VAR: 'from-shell' },
+  });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+
+  const expectedEnvPath = path.join(hub, '.env.agents');
+  const claudeMcp = JSON.parse(readFileSync(path.join(root, 'api', '.mcp.json'), 'utf8'));
+  assert.deepEqual(claudeMcp.mcpServers.probe.env, {
+    API_TOKEN: 'from-hub-env',
+    NOTE: 'value with spaces',
+    WINNER: 'from-shell',
+    ENV_FILE: expectedEnvPath,
+  });
+
+  const antigravityMcp = JSON.parse(readFileSync(path.join(root, 'api', '.agent', 'plugins', path.basename(root).toLowerCase(), 'mcp_config.json'), 'utf8'));
+  assert.equal(antigravityMcp.mcpServers.probe.env.ENV_FILE, expectedEnvPath);
+
+  const opencode = JSON.parse(readFileSync(path.join(root, 'api', 'opencode.json'), 'utf8'));
+  assert.equal(opencode.mcp.servers.probe.environment.API_TOKEN, '{env:HUB_API_TOKEN}');
+  assert.equal(opencode.mcp.servers.probe.environment.ENV_FILE, expectedEnvPath);
+
+  rmSync(root, { recursive: true, force: true });
+});

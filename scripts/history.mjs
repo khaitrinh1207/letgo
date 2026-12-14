@@ -122,11 +122,14 @@ export function checkpoint(hub, { message, automatic }) {
     if (!automatic) console.log('Nothing to checkpoint: the hub matches its last commit.');
     return;
   }
-  const secrets = stagedSecretFindings(hub);
+  const secretEnvFiles = nameStatus
+    .filter((entry) => entry.status !== 'D' && /(?:^|\/)\.env\.agents$/.test(entry.path))
+    .map((entry) => ({ file: entry.path, line: 1, kind: 'hub secret env file (.env.agents)' }));
+  const secrets = [...secretEnvFiles, ...stagedSecretFindings(hub)];
   if (secrets.length) {
     git(hub, ['reset', '--quiet']);
     writeFileSync(blockedMarkerPath(hub), `${JSON.stringify({ blockedAt: new Date().toISOString(), secrets }, null, 2)}\n`);
-    return refuse(`Checkpoint refused: ${secrets.length} secret-shaped value(s) would enter history.\n${secrets.map((finding) => `  ${finding.file}:${finding.line} ${finding.kind}`).join('\n')}\nMove each value into a git-ignored *.local.* file, reference it by name, then run checkpoint again.`);
+    return refuse(`Checkpoint refused: ${secrets.length} secret-shaped value(s) would enter history.\n${secrets.map((finding) => `  ${finding.file}:${finding.line} ${finding.kind}`).join('\n')}\nMove each value into a git-ignored .env.agents or *.local.* file, ensure .env.agents is in .gitignore, then run checkpoint again.`);
   }
   const committed = git(hub, ['commit', '--quiet', '-m', message ? message : automaticMessage(nameStatus)]);
   if (committed.status !== 0) return refuse(committed.stderr.trim() || 'git commit failed');
