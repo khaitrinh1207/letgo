@@ -1053,7 +1053,7 @@ try {
   else if (command === 'compact') compact(hub, positional[1], { apply: args.includes('--apply') });
   else if (command === 'drafts' && positional[1] === 'prune') {
     const older = option('--older-than');
-    if (older !== undefined && !(Number.isInteger(Number(older)) && Number(older) >= 0)) throw new Error('--older-than takes a whole number of days');
+    if (older !== undefined && !/^[1-9]\d*$/.test(older)) throw new Error('Usage: hub.mjs drafts prune [--older-than <days>] [--apply] — <days> is a positive whole number');
     pruneDrafts(hub, { apply: args.includes('--apply'), olderThanDays: older === undefined ? undefined : Number(older) });
   }
   else if (command === 'search' && args.includes('--eval')) {

@@ -1,7 +1,8 @@
-// Storage side of the hub's budgets: raw verification data leaves the working tree once it is
-// history, and lint reports what has outgrown its budget. Git keeps every byte, so nothing is lost.
+// Storage side of the hub's budgets: raw agent output lives in git-ignored draft/ folders that
+// expire, compact moves tracked raw files there, and lint reports what has outgrown its budget.
+// A draft is deleted for good after its lifetime, so only promoted evidence outlives it.
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { checkpoint, hasHistory } from './history.mjs';
@@ -41,9 +42,13 @@ export function draftIgnoreProblem(hub) {
   const top = spawnSync('git', ['-C', hub, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' });
   if (top.status !== 0) return null;
   const repoRoot = top.stdout.trim();
-  const probe = path.join(hub, 'plans', '_probe', 'work', '01-probe', 'draft', 'probe.png');
-  const check = spawnSync('git', ['-C', repoRoot, 'check-ignore', '-q', probe], { encoding: 'utf8' });
-  return check.status === 0 ? null : `draft/ is not git-ignored in ${repoRoot} — add draft/ to .gitignore`;
+  // A run-level and a feature-level draft/ must both be ignored.
+  const probes = [
+    path.join(hub, 'plans', '_probe', 'work', '01-probe', 'draft', 'probe.png'),
+    path.join(hub, 'plans', '_probe', 'draft', 'probe.png'),
+  ];
+  const ignored = probes.every((probe) => spawnSync('git', ['-C', repoRoot, 'check-ignore', '-q', probe], { encoding: 'utf8' }).status === 0);
+  return ignored ? null : `draft/ is not git-ignored in ${repoRoot} — add draft/ to .gitignore`;
 }
 
 // A directory holding its own `.git` is a vendored repository with its own history, not hub content.
@@ -80,15 +85,21 @@ export function draftTarget(relative) {
   return `${feature[1]}/draft/${feature[2]}`;
 }
 
-// Tracked raw files per git; without git the working tree is the only record, so scan it. A file
-// already inside draft/ stays where it is.
+// Tracked raw files per git; without git the working tree is the only record, so scan it, leaving
+// draft/ and .sdd/ run scratch alone. A tracked file already inside draft/ is not moved: it is
+// untracked and stays where it is.
 function rawCandidates(hub, slug) {
-  const found = hasHistory(hub)
-    ? trackedRawFiles(hub, slug)
-    : filesUnder(path.join(hub, 'plans', slug)).map((file) => ({ relative: toHubPath(hub, file), bytes: statSync(file).size })).filter(isRawOutput);
-  return found
-    .filter(({ relative }) => !isDraftPath(relative))
-    .map(({ relative, bytes }) => ({ relative, bytes, file: path.join(hub, relative), target: draftTarget(relative) }));
+  if (hasHistory(hub)) {
+    return trackedRawFiles(hub, slug).map(({ relative, bytes }) => {
+      const inDraft = isDraftPath(relative);
+      return { relative, bytes, file: path.join(hub, relative), target: inDraft ? relative : draftTarget(relative), untrack: inDraft };
+    });
+  }
+  return filesUnder(path.join(hub, 'plans', slug))
+    .map((file) => ({ relative: toHubPath(hub, file), bytes: statSync(file).size }))
+    .filter(isRawOutput)
+    .filter(({ relative }) => !isDraftPath(relative) && !relative.split('/').includes('.sdd'))
+    .map(({ relative, bytes }) => ({ relative, bytes, file: path.join(hub, relative), target: draftTarget(relative), untrack: false }));
 }
 
 function lastCommitHolding(hub, relative) {
@@ -125,23 +136,41 @@ export function compact(hub, slug, { apply }) {
   }
   const total = candidates.reduce((sum, candidate) => sum + candidate.bytes, 0);
   if (!apply) {
-    for (const candidate of candidates) console.log(`${candidate.relative} → ${candidate.target}  ${candidate.bytes} B`);
+    const featureRoot = `plans/${slug}/`;
+    const shown = (relative) => relative.slice(featureRoot.length);
+    for (const candidate of candidates) {
+      console.log(candidate.untrack
+        ? `${shown(candidate.relative)} (untrack, stays in draft/)  ${candidate.bytes} B`
+        : `${shown(candidate.relative)} → ${shown(candidate.target)}  ${candidate.bytes} B`);
+    }
     console.log(`\n${candidates.length} raw file(s), ${total} B. Run hub.mjs compact ${slug} --apply to move them into draft/.`);
     return;
   }
   const problem = draftIgnoreProblem(hub);
-  if (problem) throw new Error(`${problem}. Please add draft/ to .gitignore first; compaction moved nothing.`);
-  const taken = candidates.find((candidate) => existsSync(path.join(hub, candidate.target)));
+  if (problem) throw new Error('draft/ is not git-ignored, so compaction moved nothing; add draft/ to .gitignore first');
+  const moving = candidates.filter((candidate) => !candidate.untrack);
+  const taken = moving.find((candidate) => existsSync(path.join(hub, candidate.target)));
   if (taken) throw new Error(`${taken.target} already exists, so compaction moved nothing.`);
   for (const candidate of candidates) candidate.commit = lastCommitHolding(hub, candidate.relative);
-  for (const candidate of candidates) {
+  // Moving keeps a file's mtime, but a draft is aged by its newest file: stamp each arrival so an
+  // old file is not prunable the moment it lands.
+  const now = new Date();
+  for (const candidate of moving) {
     const destination = path.join(hub, candidate.target);
     mkdirSync(path.dirname(destination), { recursive: true });
     renameSync(candidate.file, destination);
+    utimesSync(destination, now, now);
     removeEmptyParents(candidate.file, path.join(hub, 'plans', slug));
   }
+  for (const candidate of candidates.filter((entry) => entry.untrack)) git(hub, ['rm', '--cached', '-q', '--', candidate.relative]);
   appendToIndex(hub, slug, candidates);
-  if (hasHistory(hub)) checkpoint(hub, { message: `compact ${slug}: ${candidates.length} raw file(s) moved to draft/` });
+  if (hasHistory(hub)) {
+    try {
+      checkpoint(hub, { message: `compact ${slug}: ${candidates.length} raw file(s) moved to draft/` });
+    } catch (error) {
+      throw new Error(`The raw files already moved to draft/ and plans/${slug}/verification/raw-index.md was written, but the checkpoint failed: ${error.message}`);
+    }
+  }
   console.log(`${candidates.length} raw file(s), ${total} B, moved to draft/; plans/${slug}/verification/raw-index.md lists them.`);
 }
 

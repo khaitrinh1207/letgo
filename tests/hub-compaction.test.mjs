@@ -63,10 +63,12 @@ test('compact dry run lists moves and changes nothing', () => {
   write(hub, '.gitignore', 'draft/\n');
   write(hub, 'plans/sample-feature/work/01-r/qc/shot.png', 'png');
   write(hub, 'plans/sample-feature/verification/report.md', '# Report\n');
+  write(hub, 'plans/sample-feature/work/01-r/draft/old.png', 'png');
   commitAll(hub);
   const result = run(hub, 'compact', 'sample-feature');
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /qc\/shot\.png → .*work\/01-r\/draft\/qc\/shot\.png/);
+  assert.match(result.stdout, /qc\/shot\.png → work\/01-r\/draft\/qc\/shot\.png/);
+  assert.match(result.stdout, /work\/01-r\/draft\/old\.png \(untrack, stays in draft\/\)/);
   assert.doesNotMatch(result.stdout, /report\.md/);
   assert.match(result.stdout, /--apply/);
   assert.ok(existsSync(path.join(hub, 'plans/sample-feature/work/01-r/qc/shot.png')));
@@ -77,9 +79,15 @@ test('compact --apply moves raw into draft/ and the commit holds no new blob', (
   write(hub, '.gitignore', 'draft/\n');
   write(hub, 'plans/sample-feature/work/01-r/qc/shot.png', 'png');
   write(hub, 'plans/sample-feature/verification/runs/run-1.json', '{"rows":1}\n');
+  write(hub, 'plans/sample-feature/verification/rerun-bench.mjs', 'console.log(1);\n');
+  write(hub, 'plans/sample-feature/verification/seeder/body.xml', '<a/>\n');
+  write(hub, 'plans/sample-feature/evidence/x.png', 'png');
   commitAll(hub);
   const result = run(hub, 'compact', 'sample-feature', '--apply');
   assert.equal(result.status, 0, result.stderr);
+  for (const kept of ['verification/rerun-bench.mjs', 'verification/seeder/body.xml', 'evidence/x.png']) {
+    assert.ok(existsSync(path.join(hub, 'plans/sample-feature', kept)), `${kept} stays in place`);
+  }
   const moved = 'plans/sample-feature/work/01-r/draft/qc/shot.png';
   assert.equal(readFileSync(path.join(hub, moved), 'utf8'), 'png');
   assert.ok(existsSync(path.join(hub, 'plans/sample-feature/draft/verification/runs/run-1.json')));
@@ -93,6 +101,8 @@ test('compact --apply moves raw into draft/ and the commit holds no new blob', (
   const index = readFileSync(path.join(hub, 'plans/sample-feature/verification/raw-index.md'), 'utf8');
   assert.match(index, /\| `plans\/sample-feature\/work\/01-r\/qc\/shot\.png` \| `plans\/sample-feature\/work\/01-r\/draft\/qc\/shot\.png` \| [0-9a-f]{7,} \|/);
   assert.doesNotMatch(index, /kept in hub history/);
+  const commit = index.match(/shot\.png` \| ([0-9a-f]{7,}) \|/)[1];
+  assert.equal(spawnSync('git', ['-C', hub, 'cat-file', '-e', `${commit}:plans/sample-feature/work/01-r/qc/shot.png`]).status, 0, 'the listed commit still holds the old path');
   buildGraph(hub);
   assert.doesNotMatch(run(hub, 'lint').stdout, /raw-index\.md is an orphan/, 'the index is found by its conventional path');
 });
@@ -107,6 +117,44 @@ test('compact --apply works without git', () => {
   assert.equal(existsSync(path.join(hub, '.git')), false);
 });
 
+test('compact --apply skips .sdd scratch and files already in draft/ without git', () => {
+  const hub = hubFixture({ withHistory: false });
+  write(hub, 'plans/sample-feature/work/01-r/.sdd/ledger.json', '{}');
+  write(hub, 'plans/sample-feature/work/01-r/draft/kept.png', 'png');
+  write(hub, 'plans/sample-feature/work/01-r/qc/shot.png', 'png');
+  const result = run(hub, 'compact', 'sample-feature', '--apply');
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(existsSync(path.join(hub, 'plans/sample-feature/work/01-r/.sdd/ledger.json')));
+  assert.ok(existsSync(path.join(hub, 'plans/sample-feature/work/01-r/draft/kept.png')));
+  assert.equal(existsSync(path.join(hub, 'plans/sample-feature/work/01-r/draft/.sdd')), false);
+  assert.ok(existsSync(path.join(hub, 'plans/sample-feature/work/01-r/draft/qc/shot.png')));
+});
+
+test('a file moved into draft/ is aged from the move, not from its old mtime', () => {
+  const hub = hubFixture({ withHistory: false });
+  write(hub, 'plans/sample-feature/work/01-r/qc/shot.png', 'png', { ageDays: 90 });
+  assert.equal(run(hub, 'compact', 'sample-feature', '--apply').status, 0);
+  const dry = run(hub, 'drafts', 'prune');
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.match(dry.stdout, /^No draft\/ folder is older than 30 days\./);
+  assert.ok(existsSync(path.join(hub, 'plans/sample-feature/work/01-r/draft/qc/shot.png')));
+});
+
+test('compact --apply untracks a tracked file already in draft/ and keeps it on disk', () => {
+  const hub = hubFixture();
+  write(hub, 'plans/sample-feature/work/01-r/draft/a.json', '{}');
+  commitAll(hub);
+  write(hub, '.gitignore', 'draft/\n');
+  const result = run(hub, 'compact', 'sample-feature', '--apply');
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(existsSync(path.join(hub, 'plans/sample-feature/work/01-r/draft/a.json')));
+  assert.doesNotMatch(gitOut(hub, 'ls-files'), /a\.json/);
+  assert.match(gitOut(hub, 'log', '-1', '--name-status', '--format=%s'), /D\tplans\/sample-feature\/work\/01-r\/draft\/a\.json/);
+  const index = readFileSync(path.join(hub, 'plans/sample-feature/verification/raw-index.md'), 'utf8');
+  assert.match(index, /work\/01-r\/draft\/a\.json/);
+  assert.doesNotMatch(lintOutput(hub), /tracked by git/);
+});
+
 test('compact --apply refuses while draft/ is not git-ignored', () => {
   const hub = hubFixture();
   write(hub, 'plans/sample-feature/work/01-r/qc/shot.png', 'png');
@@ -116,6 +164,17 @@ test('compact --apply refuses while draft/ is not git-ignored', () => {
   assert.match(result.stderr, /add draft\/ to \.gitignore first/);
   assert.ok(existsSync(path.join(hub, 'plans/sample-feature/work/01-r/qc/shot.png')));
   assert.equal(existsSync(path.join(hub, 'plans/sample-feature/work/01-r/draft')), false);
+});
+
+test('compact --apply refuses when only run-level draft/ folders are ignored', () => {
+  const hub = hubFixture();
+  write(hub, '.gitignore', 'plans/*/work/*/draft/\n');
+  write(hub, 'plans/sample-feature/work/01-r/qc/shot.png', 'png');
+  commitAll(hub);
+  const result = run(hub, 'compact', 'sample-feature', '--apply');
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /add draft\/ to \.gitignore first/);
+  assert.ok(existsSync(path.join(hub, 'plans/sample-feature/work/01-r/qc/shot.png')));
 });
 
 test('drafts prune dry run deletes nothing; --apply deletes only drafts older than the limit', () => {
@@ -138,7 +197,11 @@ test('drafts prune --older-than overrides the default limit', () => {
   write(hub, 'plans/sample-feature/draft/a.png', 'png', { ageDays: 5 });
   assert.doesNotMatch(run(hub, 'drafts', 'prune').stdout, /sample-feature\/draft/);
   assert.match(run(hub, 'drafts', 'prune', '--older-than', '3').stdout, /sample-feature\/draft/);
-  assert.equal(run(hub, 'drafts', 'prune', '--older-than', 'x').status, 1);
+  for (const bad of ['x', '0', '-2', '1.5']) {
+    const result = run(hub, 'drafts', 'prune', '--older-than', bad);
+    assert.equal(result.status, 1, bad);
+    assert.match(result.stderr, /Usage: hub\.mjs drafts prune/);
+  }
 });
 
 const lintOutput = (hub) => {
