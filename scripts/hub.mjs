@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { compact, DRAFT_AGE_DAYS, draftIgnoreProblem, isDraftPath, pruneDrafts, storageFindings } from './compaction.mjs';
 import { checkpoint, history, historyFindings, show } from './history.mjs';
 import { evaluate, search } from './search.mjs';
+import { rawFileExemptions } from './rawfiles.mjs';
 import { applyOwnership, legacyNudges, OWNERSHIP_TYPES, ownershipFindings, ownershipProblems, planOwnership, repositoryOwnership } from './ownership.mjs';
 
 const args = process.argv.slice(2);
@@ -545,7 +546,7 @@ function doctor() {
   for (const nudge of legacyNudges(projectConfig())) console.warn(`warning: ${nudge}`);
   const wiring = ownershipFindings(hub);
   for (const warning of wiring.warnings) console.warn(`warning: ${warning}`);
-  const errors = [...malformedEnvironmentDeclaration(), ...ownershipProblems(projectConfig()), ...wiring.errors, ...unreachableRuntimes(), ...driftedTools(), ...strayTopLevelEntries(), ...unignoredHubEnv(), ...unignoredDrafts(), ...unbridgedSkills()];
+  const errors = [...malformedEnvironmentDeclaration(), ...ownershipProblems(projectConfig()), ...rawFileExemptions(hub).problems, ...wiring.errors, ...unreachableRuntimes(), ...driftedTools(), ...strayTopLevelEntries(), ...unignoredHubEnv(), ...unignoredDrafts(), ...unbridgedSkills()];
   const slugs = featureSlugs();
   // A freshly scaffolded hub has no features yet. That is a valid hub, not a failure — failing here
   // would make the first command the scaffold tells a new user to run look like a broken install.

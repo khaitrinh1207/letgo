@@ -196,7 +196,8 @@ git-ignored `draft/` (`work/<NN>-<slug>/draft/`, `plans/<feature>/draft/` or the
 which graph, search and lint skip and which becomes prunable after 30 days (`budgets.draftDays`;
 `hub.mjs drafts prune --apply` deletes it on request). Only what a reader must see is promoted into
 `evidence/` (≤512 KB a file, ≤5 MB a folder). `scaffold.mjs` writes `draft/` and `.sdd/` to
-`.gitignore` and `draft/` to `.ignore`; `doctor` fails when `draft/` is not git-ignored.
+`.gitignore` and `draft/` to `.ignore`; `doctor` fails when `draft/` is not git-ignored. Live state
+that must stay tracked is declared in `_config/project.json` `rawFileExemptions`: `[{ "path": "<hub-relative file or folder>", "reason": "<why>" }]`.
 
 Migrating spec 5 → 6, in order:
 

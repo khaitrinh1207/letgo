@@ -542,3 +542,60 @@ test('compact replaces a spec-5 raw-index.md header when it appends draft rows',
   assert.match(index, /moved into history on 2026-06-01/, 'earlier sections stay');
   assert.match(index, /work\/01-r\/draft\/qc\/shot\.png/);
 });
+
+// A1: per-path raw-file exemptions
+const exempt = (hub, entries, extra = {}) => write(hub, '_config/project.json', JSON.stringify({ workspace: 'sample', topLevelExtensions: ['reports'], rawFileExemptions: entries, ...extra }));
+
+test('lint skips raw files under an exempt path, matching whole path segments', () => {
+  const hub = hubFixture();
+  write(hub, 'plans/sample-feature/ledger/state.json', '{}');
+  write(hub, 'plans/sample-feature/ledgers.json', '{}');
+  write(hub, 'reports/live/a.json', '{}');
+  write(hub, 'reports/other/b.json', '{}');
+  exempt(hub, [{ path: 'plans/sample-feature/ledger', reason: 'live ledger' }, { path: 'reports/live/', reason: 'live report' }]);
+  commitAll(hub);
+  const output = lintOutput(hub);
+  assert.doesNotMatch(output, /ledger\/state\.json|live\/a\.json/);
+  assert.match(output, /ledgers\.json/);
+  assert.match(output, /reports\/other\/b\.json/);
+  assert.doesNotMatch(output, /stale exemption/);
+});
+
+test('lint prints one stale exemption line per exemption matching no tracked file', () => {
+  const hub = hubFixture();
+  exempt(hub, [{ path: 'plans/sample-feature/gone', reason: 'was live' }]);
+  commitAll(hub);
+  const lines = lintOutput(hub).split('\n').filter((line) => line.includes('stale exemption'));
+  assert.equal(lines.length, 1, lines.join('\n'));
+  assert.match(lines[0], /plans\/sample-feature\/gone/);
+});
+
+test('compact never moves an exempt file', () => {
+  const hub = hubFixture();
+  write(hub, '.gitignore', 'draft/\n');
+  write(hub, 'plans/sample-feature/ledger/state.json', '{}');
+  write(hub, 'plans/sample-feature/work/01-r/qc/shot.png', 'png');
+  exempt(hub, [{ path: 'plans/sample-feature/ledger', reason: 'live ledger' }]);
+  commitAll(hub);
+  const dry = run(hub, 'compact', 'sample-feature');
+  assert.doesNotMatch(dry.stdout, /state\.json/);
+  assert.match(dry.stdout, /shot\.png/);
+  assert.equal(run(hub, 'compact', 'sample-feature', '--apply').status, 0);
+  assert.ok(existsSync(path.join(hub, 'plans/sample-feature/ledger/state.json')));
+  assert.match(gitOut(hub, 'ls-files'), /ledger\/state\.json/);
+});
+
+test('doctor rejects a malformed rawFileExemptions declaration', () => {
+  for (const bad of ['x', [{ reason: 'r' }], [{ path: 'a', reason: '' }], [{ path: '/abs/a', reason: 'r' }], [{ path: '../out', reason: 'r' }], [{ path: 'a/../../b', reason: 'r' }]]) {
+    const hub = hubFixture();
+    write(hub, '.gitignore', 'draft/\n');
+    exempt(hub, bad);
+    const result = run(hub, 'doctor');
+    assert.equal(result.status, 1, JSON.stringify(bad));
+    assert.match(result.stderr, /rawFileExemptions/);
+  }
+  const hub = hubFixture();
+  write(hub, '.gitignore', 'draft/\n');
+  exempt(hub, [{ path: 'plans/sample-feature/ledger', reason: 'live ledger' }]);
+  assert.doesNotMatch(run(hub, 'doctor').stderr, /rawFileExemptions/);
+});

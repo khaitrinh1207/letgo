@@ -210,6 +210,7 @@ const installedTools = [
   ['hub.mjs', '_tools/hub.mjs'],
   ['compaction.mjs', '_tools/compaction.mjs'],
   ['history.mjs', '_tools/history.mjs'],
+  ['rawfiles.mjs', '_tools/rawfiles.mjs'],
   ['search.mjs', '_tools/search.mjs'],
   ['ownership.mjs', '_tools/ownership.mjs'],
   ['scaffold.mjs', '_tools/scaffold.mjs'],

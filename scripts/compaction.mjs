@@ -6,10 +6,8 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, readFileSy
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { checkpoint, hasHistory } from './history.mjs';
+import { contentScopes, isExemptPath, isRawOutput, RAW_DATA_EXTENSIONS, rawFileExemptions } from './rawfiles.mjs';
 
-// Captured output only. Scripts, request fixtures and QC tools stay in the tree, because they are
-// how the evidence is reproduced.
-const RAW_DATA_EXTENSIONS = new Set(['.json', '.jsonl', '.ndjson', '.log', '.txt', '.csv', '.tsv', '.out', '.err', '.exit', '.har', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.pdf', '.mp4', '.webm', '.zip']);
 const SCRATCH_AGE_DAYS = 14;
 const DEFAULT_HUB_BUDGET_MEGABYTES = 20;
 const DEFAULT_WORK_RUN_MEGABYTES = 50;
@@ -102,6 +100,8 @@ function untrackedRawFiles(hub, slug) {
 // leaving draft/ and .sdd/ run scratch alone. A tracked file already inside draft/ is not moved: it
 // is untracked and stays where it is.
 function rawCandidates(hub, slug) {
+  const { entries } = rawFileExemptions(hub);
+  const movable = ({ relative }) => !isExemptPath(relative, entries);
   if (hasHistory(hub)) {
     const tracked = trackedRawFiles(hub, slug).map(({ relative, bytes }) => {
       const inDraft = isDraftPath(relative);
@@ -109,6 +109,7 @@ function rawCandidates(hub, slug) {
     });
     const untracked = untrackedRawFiles(hub, slug)
       .filter(isRawOutput)
+      .filter(movable)
       .filter(({ relative }) => !isDraftPath(relative) && !relative.split('/').includes('.sdd'))
       .map(({ relative, bytes }) => ({ relative, bytes, file: path.join(hub, relative), target: draftTarget(relative), untrack: false, tracked: false }));
     return [...tracked, ...untracked];
@@ -116,6 +117,7 @@ function rawCandidates(hub, slug) {
   return filesUnder(path.join(hub, 'plans', slug))
     .map((file) => ({ relative: toHubPath(hub, file), bytes: statSync(file).size }))
     .filter(isRawOutput)
+    .filter(movable)
     .filter(({ relative }) => !isDraftPath(relative) && !relative.split('/').includes('.sdd'))
     .map(({ relative, bytes }) => ({ relative, bytes, file: path.join(hub, relative), target: draftTarget(relative), untrack: false }));
 }
@@ -278,20 +280,11 @@ function trackedFiles(hub, scopes) {
   });
 }
 
-// Where agent output can land: plans/ and the folders the hub declares in topLevelExtensions. Config,
-// package manifests and docs elsewhere are source, not raw output.
-function contentScopes(hub) {
-  const config = path.join(hub, '_config', 'project.json');
-  const declared = existsSync(config) ? JSON.parse(readFileSync(config, 'utf8')).topLevelExtensions ?? [] : [];
-  return ['plans', 'draft', ...declared.filter((name) => typeof name === 'string' && name)];
-}
-
-const isRawOutput = ({ relative }) => RAW_DATA_EXTENSIONS.has(path.extname(relative).toLowerCase())
-  && !relative.split('/').includes('evidence') && relative.split('/')[0] !== 'skills';
-
 // A tracked file inside draft/ still counts: git keeps what it already tracks after the folder is ignored.
+// Files under a declared rawFileExemptions path are not raw output for lint, compact or checkpoint.
 export function trackedRawFiles(hub, slug) {
-  return trackedFiles(hub, slug ? [`plans/${slug}`] : contentScopes(hub)).filter(isRawOutput);
+  const { entries } = rawFileExemptions(hub);
+  return trackedFiles(hub, slug ? [`plans/${slug}`] : contentScopes(hub)).filter(isRawOutput).filter(({ relative }) => !isExemptPath(relative, entries));
 }
 
 // Every `draft/` under plans/ and the hub-root `draft/`, as the directories to inspect.
@@ -397,7 +390,13 @@ export function storageFindings(hub, slugs) {
   const maintenance = (message) => findings.push({ severity: 'maintenance', message });
   const limits = budgets(hub);
   const files = trackedFiles(hub, contentScopes(hub));
-  const tracked = files.filter(isRawOutput);
+  const { entries: exemptions } = rawFileExemptions(hub);
+  const tracked = files.filter(isRawOutput).filter(({ relative }) => !isExemptPath(relative, exemptions));
+  if (hasHistory(hub)) {
+    for (const { path: exempt } of exemptions) {
+      if (!files.some(({ relative }) => isExemptPath(relative, [{ path: exempt }]))) maintenance(`stale exemption: rawFileExemptions path ${exempt} matches no tracked file — remove it from _config/project.json`);
+    }
+  }
   const inFeature = new Set();
   for (const slug of slugs) {
     const own = tracked.filter(({ relative }) => relative.startsWith(`plans/${slug}/`));
