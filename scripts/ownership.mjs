@@ -166,12 +166,14 @@ function projectClaudeImportsAgents(context) {
   });
 }
 
-// The header names the hub-relative overlay source; the `@` import needs the path from the repository.
+// The header names the hub-relative overlay source.
 const sourceHeader = (context) => overlayHeader(toPosix(context.overlaySource));
 
-function claudeLocalContent(context, overlayRef) {
-  const imports = existsSync(repoFile(context, 'AGENTS.md')) && !projectClaudeImportsAgents(context) ? ['@AGENTS.md'] : [];
-  return `${sourceHeader(context)}\n${[...imports, `@${overlayRef}`].join('\n')}\n`;
+// Claude Code skips an import that resolves outside the project in headless runs, and the overlay
+// source sits in the hub behind the untracked `.agents` link, so its text is embedded like GEMINI.md.
+function claudeLocalContent(context, text) {
+  const agentsImport = existsSync(repoFile(context, 'AGENTS.md')) && !projectClaudeImportsAgents(context) ? '@AGENTS.md\n' : '';
+  return `${sourceHeader(context)}\n${agentsImport}${text}`;
 }
 
 // Codex reads AGENTS.override.md in place of AGENTS.md and has no include syntax, so the project
@@ -240,11 +242,10 @@ function planOpencode(context) {
 
 function planTeam(context) {
   const hubRef = hubReference(context);
-  const overlayRef = `${hubRef}/${toPosix(context.overlaySource)}`;
   const sourceFile = path.join(context.hub, context.overlaySource);
   const text = withNewline(existsSync(sourceFile) ? readFileSync(sourceFile, 'utf8') : defaultOverlay(context, hubRef));
   const actions = existsSync(sourceFile) ? [] : [{ kind: 'write', path: display(context, sourceFile), file: sourceFile, content: text, reason: 'overlay source, created with default hub rules — edit it' }];
-  actions.push(...planOverlayFile(context, 'CLAUDE.local.md', 'Claude Code', claudeLocalContent(context, overlayRef)));
+  actions.push(...planOverlayFile(context, 'CLAUDE.local.md', 'Claude Code', claudeLocalContent(context, text)));
   actions.push(...planOverlayFile(context, 'AGENTS.override.md', 'Codex', codexOverrideContent(context, text)));
   if (context.targets.antigravity) actions.push(...planOverlayFile(context, 'GEMINI.md', 'Antigravity', `${sourceHeader(context)}\n${text}`));
   if (context.targets.opencode) actions.push(...planOpencode(context));
@@ -325,7 +326,7 @@ const TOO_LARGE_PATTERN = /\((\d+) bytes\) is too large to embed/;
 const STALE_REASONS = {
   'AGENTS.override.md': 'its copy of AGENTS.md or of the overlay source no longer matches',
   'GEMINI.md': 'its copy of the overlay source is stale',
-  'CLAUDE.local.md': 'its imports are stale',
+  'CLAUDE.local.md': 'its copy of the overlay source or its AGENTS.md import is stale',
   'opencode.json': 'its overlay entry is stale',
 };
 

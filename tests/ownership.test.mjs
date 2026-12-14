@@ -139,21 +139,20 @@ test('team writes the four overlays with the header and excludes each of them', 
   assertNoTrackedChange(repo);
 });
 
-test('CLAUDE.local.md imports the team AGENTS.md and the overlay source', () => {
+test('CLAUDE.local.md imports the team AGENTS.md and embeds the overlay source text', () => {
   const { hub, repo } = ownershipWorkspace();
   apply(hub, 'team');
-  const lines = read(repo, 'CLAUDE.local.md').split('\n');
-  assert.ok(lines.includes('@AGENTS.md'));
-  assert.ok(lines.includes('@.agents/context/api/overlay.md'));
-  assert.ok(lines.indexOf('@AGENTS.md') < lines.indexOf('@.agents/context/api/overlay.md'));
+  const content = read(repo, 'CLAUDE.local.md');
+  assert.equal(content, `${header('context/api/overlay.md')}\n@AGENTS.md\n${OVERLAY_TEXT}`);
+  assert.ok(!content.split('\n').some((line) => /^@.*overlay\.md$/.test(line)), 'no @ import of the overlay');
 });
 
-test('without a repository .agents link the overlay is imported by a path relative to the repository', () => {
+test('without a repository .agents link the overlay text is still embedded', () => {
   const { hub, repo } = ownershipWorkspace({ link: false });
   apply(hub, 'team');
-  const lines = read(repo, 'CLAUDE.local.md').split('\n');
-  assert.ok(lines.includes('@../.agents/context/api/overlay.md'));
-  assert.ok(existsSync(path.resolve(repo, '../.agents/context/api/overlay.md')));
+  const content = read(repo, 'CLAUDE.local.md');
+  assert.ok(content.endsWith(`\n${OVERLAY_TEXT}`));
+  assert.ok(!content.includes('overlay.md\n@') && !content.split('\n').some((line) => line.startsWith('@..')));
 });
 
 test('a repository without AGENTS.md gets no @AGENTS.md import and no copied project rules', () => {
@@ -168,7 +167,7 @@ test('a tracked CLAUDE.md that already imports AGENTS.md is not duplicated by th
   apply(hub, 'team');
   const lines = read(repo, 'CLAUDE.local.md').split('\n');
   assert.ok(!lines.includes('@AGENTS.md'));
-  assert.ok(lines.includes('@.agents/context/api/overlay.md'));
+  assert.equal(read(repo, 'CLAUDE.local.md'), `${header('context/api/overlay.md')}\n${OVERLAY_TEXT}`);
   assert.equal(read(repo, 'CLAUDE.md'), '@AGENTS.md\n');
   assertNoTrackedChange(repo);
 });
@@ -458,7 +457,19 @@ test('a generated overlay that went stale is rewritten', () => {
   }
   applyOwnership(hub, 'api', actions);
   assert.ok(read(repo, 'GEMINI.md').endsWith('New rule.\n'));
-  assert.ok(read(repo, 'CLAUDE.local.md').includes('@.agents/context/api/overlay.md'));
+  assert.ok(read(repo, 'CLAUDE.local.md').endsWith('New rule.\n'));
+});
+
+test('an edited overlay source alone marks CLAUDE.local.md stale and --apply refreshes it', () => {
+  const { hub, repo } = teamWorkspace();
+  apply(hub, 'team');
+  writeFileSync(path.join(hub, 'context', 'api', 'overlay.md'), '# Hub overlay\n\nNewer rule.\n');
+  const result = doctor(hub);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /api\/CLAUDE\.local\.md is out of date/);
+  apply(hub, 'team');
+  assert.ok(read(repo, 'CLAUDE.local.md').endsWith('Newer rule.\n'));
+  assert.equal(doctor(hub).status, 0);
 });
 
 test('a changed overlay source replaces the previous opencode entry', () => {
@@ -531,7 +542,8 @@ test('ownership --apply records the type and an --overlay source in project.json
   assert.equal(repository.ownership, 'team');
   assert.equal(repository.overlay, 'context/shared/rules.md');
   assert.ok(read(repo, 'GEMINI.md').endsWith('# Shared rules\n'));
-  assert.ok(read(repo, 'CLAUDE.local.md').split('\n').includes('@.agents/context/shared/rules.md'));
+  assert.ok(read(repo, 'CLAUDE.local.md').startsWith(header('context/shared/rules.md')));
+  assert.ok(read(repo, 'CLAUDE.local.md').endsWith('# Shared rules\n'));
 });
 
 test('ownership accepts the repository path and rejects an unknown repository listing the known ids', () => {
