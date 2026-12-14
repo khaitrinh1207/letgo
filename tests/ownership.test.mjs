@@ -645,6 +645,34 @@ test('team: an AGENTS.md over the Codex limit is a warning with the byte count a
   assert.match(result.stderr, /api: AGENTS\.md is 1808 bytes, over Codex's project_doc_max_bytes \(1000\)/);
 });
 
+// A5: Codex reads one project doc per directory from the git root down, all inside one byte limit.
+test('team: nested AGENTS.md files that push a Codex directory chain over the limit are one warning naming the deepest chain', () => {
+  const doc = (size) => `# Doc\n${'x'.repeat(size)}\n`;
+  const { hub, repo } = teamWorkspace({
+    tracked: { 'AGENTS.md': PROJECT_RULES, 'pkg/AGENTS.md': doc(1500), 'other/AGENTS.md': doc(2600), 'node_modules/dep/AGENTS.md': doc(9000) },
+    untracked: { 'pkg/inner/AGENTS.override.md': doc(1500), 'ignored/AGENTS.md': doc(9000), '.gitignore': 'ignored/\n' },
+    agents: { codexProjectDocMaxBytes: 3000 },
+  });
+  apply(hub, 'team');
+  const result = doctor(hub);
+  assert.equal(result.status, 0, result.stderr);
+  const warnings = result.stderr.split('\n').filter((line) => line.includes('project_doc_max_bytes'));
+  assert.equal(warnings.length, 1, result.stderr);
+  const total = Buffer.byteLength(read(repo, 'AGENTS.override.md')) + Buffer.byteLength(doc(1500)) * 2;
+  assert.ok(warnings[0].includes('pkg/inner/AGENTS.override.md'), warnings[0]);
+  assert.ok(warnings[0].includes(`${total} bytes`), warnings[0]);
+  assert.ok(warnings[0].includes('codexProjectDocMaxBytes'), warnings[0]);
+  assert.doesNotMatch(warnings[0], /node_modules|ignored\//);
+});
+
+test('team: nested project docs inside the Codex limit add no warning', () => {
+  const { hub } = teamWorkspace({ tracked: { 'AGENTS.md': PROJECT_RULES, 'pkg/AGENTS.md': '# Small\n' }, agents: { codexProjectDocMaxBytes: 5000 } });
+  apply(hub, 'team');
+  const result = doctor(hub);
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stderr, /project_doc_max_bytes/);
+});
+
 test('personal: a CLAUDE.md that does not forward to AGENTS.md is reported', () => {
   const { hub } = ownershipWorkspace({ repository: { ownership: 'personal' }, tracked: { 'AGENTS.md': PROJECT_RULES, 'CLAUDE.md': '# Other rules\n' } });
   const result = doctor(hub);

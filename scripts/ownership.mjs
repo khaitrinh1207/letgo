@@ -465,7 +465,42 @@ function teamFindings(hub, repository, actions) {
     const limit = readJson(path.join(hub, '_config', 'agents.json'), {}).codexProjectDocMaxBytes ?? CODEX_DEFAULT_MAX_BYTES;
     warnings.push(`${repository.path}: AGENTS.md is ${tooLarge[1]} bytes, over Codex's project_doc_max_bytes (${limit}), so AGENTS.override.md only names it instead of embedding it — raise project_doc_max_bytes in the Codex config and codexProjectDocMaxBytes in _config/agents.json to embed it`);
   }
+  const chain = nestedDocChain(path.join(path.dirname(hub), repository.path), Buffer.byteLength(text), readJson(path.join(hub, '_config', 'agents.json'), {}).codexProjectDocMaxBytes ?? CODEX_DEFAULT_MAX_BYTES);
+  if (chain) {
+    warnings.push(`${repository.path}: Codex reads ${chain.total} bytes of project docs along ${chain.names.join(' → ')}, over project_doc_max_bytes (${chain.limit}) — raise project_doc_max_bytes in the Codex config and codexProjectDocMaxBytes in _config/agents.json, or shorten the nested docs`);
+  }
   return { errors, warnings };
+}
+
+const NESTED_DOC_NAMES = ['AGENTS.override.md', 'AGENTS.md'];
+const NESTED_DOC_SKIPPED = new Set(['node_modules', '.git']);
+
+// Codex loads one doc per directory (the override wins) from the git root to the working directory.
+// The deepest directory whose chain, root override included, passes `limit`, or null.
+function nestedDocChain(root, rootBytes, limit) {
+  const listed = (gitArgs) => spawnSync('git', ['-C', root, 'ls-files', '-z', ...gitArgs], { encoding: 'utf8' }).stdout.split('\0').filter(Boolean);
+  const docs = new Map();
+  for (const file of [...listed([]), ...listed(['--others', '--exclude-standard'])]) {
+    const parts = file.split('/');
+    const name = parts.at(-1);
+    if (parts.length < 2 || !NESTED_DOC_NAMES.includes(name) || parts.some((part) => NESTED_DOC_SKIPPED.has(part))) continue;
+    const directory = parts.slice(0, -1).join('/');
+    const current = docs.get(directory);
+    if (current && NESTED_DOC_NAMES.indexOf(current.name) < NESTED_DOC_NAMES.indexOf(name)) continue;
+    const entry = entryAt(path.join(root, file));
+    if (entry?.isFile()) docs.set(directory, { name, bytes: entry.size, file });
+  }
+  let worst = null;
+  for (const directory of docs.keys()) {
+    const parents = directory.split('/').map((_, index, all) => all.slice(0, index + 1).join('/'));
+    const along = parents.filter((parent) => docs.has(parent)).map((parent) => docs.get(parent));
+    const total = rootBytes + along.reduce((sum, doc) => sum + doc.bytes, 0);
+    const depth = parents.length;
+    if (total > limit && (!worst || depth > worst.depth || (depth === worst.depth && total > worst.total))) {
+      worst = { depth, total, limit, names: ['AGENTS.override.md', ...along.map((doc) => doc.file)] };
+    }
+  }
+  return worst;
 }
 
 function personalFindings(repository, actions) {
