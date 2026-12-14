@@ -53,6 +53,11 @@ node <skill>/scripts/scaffold.mjs \
   --repos repo-a,repo-b
 ```
 
+`--repos` entries may end in `:team` or `:personal`; `--ownership` sets the default for the rest
+(no flag: `team`). Each repository's choice is recorded as `"ownership"` in `_config/project.json`
+and applied: a team repository gets hub overlay files and its tracked files stay untouched, a
+personal one gets a missing `AGENTS.md`. The repository's `.agents` link is added to its git exclude.
+
 The workspace root owns `AGENTS.md`; the hub owns `README.md` and agent context. Scaffold is
 idempotent and never overwrites an existing file.
 

@@ -42,7 +42,9 @@ const CODEX_DEFAULT_MAX_BYTES = 32 * 1024;
 const OPENCODE_CONFIG = '.opencode/opencode.json';
 const MARKDOWN_OVERLAYS = ['CLAUDE.local.md', 'AGENTS.override.md', 'GEMINI.md'];
 const PROJECT_CLAUDE_FILES = ['CLAUDE.md', '.claude/CLAUDE.md'];
-const templatesDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'templates');
+const ENTRY_TEMPLATE = 'repo-AGENTS.md.tmpl';
+const scriptDir = path.dirname(fileURLToPath(import.meta.url));
+const templatesDir = path.resolve(scriptDir, '..', 'templates');
 
 const overlayHeader = (source) => `${GENERATED_MARK} do not edit — edit ${source} instead -->\n${TWO_SOURCES_RULE}\n`;
 const isGenerated = (text) => text.startsWith(GENERATED_MARK);
@@ -269,9 +271,11 @@ function planOverlayRemovals(context) {
   return actions;
 }
 
+// An installed hub copy keeps the template beside itself; the skill keeps it in templates/.
 function entryTemplate(repository) {
-  const template = path.join(templatesDir, 'repo-AGENTS.md.tmpl');
-  if (!existsSync(template)) throw new Error(`${template} is missing: this copy of ownership.mjs has no letgo templates beside it — run the letgo skill's own scripts/hub.mjs --hub <hub> ownership instead`);
+  const candidates = [path.join(scriptDir, ENTRY_TEMPLATE), path.join(templatesDir, ENTRY_TEMPLATE)];
+  const template = candidates.find((candidate) => existsSync(candidate));
+  if (!template) throw new Error(`${candidates[1]} is missing: this copy of ownership.mjs has no letgo templates beside it — run the letgo skill's own scripts/hub.mjs --hub <hub> ownership instead`);
   return readFileSync(template, 'utf8').replaceAll('{{REPO_NAME}}', repository.id);
 }
 
@@ -300,10 +304,16 @@ function planConfig(context, type, overlay) {
   return [{ kind: 'config', path: display(context, context.configPath), file: context.configPath, content: `${JSON.stringify(config, null, 2)}\n`, reason: `record ${summary} for ${context.repository.id}` }];
 }
 
+// The repository's `.agents` link to the hub shows as `?? .agents` in git status; both types hide it.
+function planHubLinkExclude(context) {
+  const isLink = entryAt(repoFile(context, '.agents'))?.isSymbolicLink();
+  return isLink && !context.isTracked('.agents') ? planExclude(context, '.agents') : [];
+}
+
 export function planOwnership(hub, repoId, type, { overlay } = {}) {
   if (!OWNERSHIP_TYPES.includes(type)) throw new Error(`ownership type must be team|personal, not "${type}"`);
   const context = repositoryContext(hub, repoId, overlay);
-  return [...(type === 'team' ? planTeam(context) : planPersonal(context)), ...planConfig(context, type, overlay)];
+  return [...(type === 'team' ? planTeam(context) : planPersonal(context)), ...planHubLinkExclude(context), ...planConfig(context, type, overlay)];
 }
 
 function appendExclude(file, line) {

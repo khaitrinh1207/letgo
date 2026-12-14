@@ -392,7 +392,7 @@ test('personal creates AGENTS.md and CLAUDE.md only when missing and writes no o
   assert.match(read(repo, 'AGENTS.md'), /# api instructions/);
   assert.equal(read(repo, 'CLAUDE.md'), '@AGENTS.md\n');
   for (const file of ['CLAUDE.local.md', 'AGENTS.override.md', 'GEMINI.md', '.opencode/opencode.json']) assert.ok(!existsSync(path.join(repo, file)));
-  assert.deepEqual(excludeLines(repo).filter((line) => line.startsWith('/')), []);
+  assert.deepEqual(excludeLines(repo).filter((line) => line.startsWith('/') && line !== '/.agents'), []);
 
   const kept = ownershipWorkspace({ tracked: { 'AGENTS.md': PROJECT_RULES } });
   apply(kept.hub, 'personal');
