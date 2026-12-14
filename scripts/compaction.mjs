@@ -31,6 +31,7 @@ function git(hub, gitArgs) {
 }
 
 export const DRAFT_AGE_DAYS = 30;
+const TRACKED_DRAFT_NOTE = 'holds tracked files, not pruned — move them out of draft/ or untrack them';
 
 // True when any `/`-separated segment of a hub-relative path is `draft`. graph.mjs and search.mjs
 // are standalone and skip a directory named `draft` by name instead of importing this.
@@ -86,15 +87,31 @@ export function draftTarget(relative) {
   return `${feature[1]}/draft/${feature[2]}`;
 }
 
-// Tracked raw files per git; without git the working tree is the only record, so scan it, leaving
-// draft/ and .sdd/ run scratch alone. A tracked file already inside draft/ is not moved: it is
-// untracked and stays where it is.
+// Untracked, non-ignored files under a feature: with git, compaction would otherwise leave them
+// where the next checkpoint commits them.
+function untrackedRawFiles(hub, slug) {
+  const listed = spawnSync('git', ['-C', hub, ...GIT_OPTIONS, 'ls-files', '--others', '--exclude-standard', '-z', '--', `plans/${slug}`], { encoding: 'utf8', maxBuffer: 256 * MEGABYTE });
+  if (listed.status !== 0) return [];
+  return listed.stdout.split('\0').filter(Boolean).flatMap((relative) => {
+    const file = path.join(hub, relative);
+    return existsSync(file) && statSync(file).isFile() ? [{ relative, bytes: statSync(file).size }] : [];
+  });
+}
+
+// Raw files per git, tracked or not; without git the working tree is the only record, so scan it,
+// leaving draft/ and .sdd/ run scratch alone. A tracked file already inside draft/ is not moved: it
+// is untracked and stays where it is.
 function rawCandidates(hub, slug) {
   if (hasHistory(hub)) {
-    return trackedRawFiles(hub, slug).map(({ relative, bytes }) => {
+    const tracked = trackedRawFiles(hub, slug).map(({ relative, bytes }) => {
       const inDraft = isDraftPath(relative);
-      return { relative, bytes, file: path.join(hub, relative), target: inDraft ? relative : draftTarget(relative), untrack: inDraft };
+      return { relative, bytes, file: path.join(hub, relative), target: inDraft ? relative : draftTarget(relative), untrack: inDraft, tracked: true };
     });
+    const untracked = untrackedRawFiles(hub, slug)
+      .filter(isRawOutput)
+      .filter(({ relative }) => !isDraftPath(relative) && !relative.split('/').includes('.sdd'))
+      .map(({ relative, bytes }) => ({ relative, bytes, file: path.join(hub, relative), target: draftTarget(relative), untrack: false, tracked: false }));
+    return [...tracked, ...untracked];
   }
   return filesUnder(path.join(hub, 'plans', slug))
     .map((file) => ({ relative: toHubPath(hub, file), bytes: statSync(file).size }))
@@ -115,7 +132,8 @@ function lastCommitHolding(hub, relative) {
 function appendToIndex(hub, slug, candidates) {
   const index = path.join(hub, 'plans', slug, 'verification', 'raw-index.md');
   const header = `# Raw verification data moved to draft/\n\nRaw files moved to git-ignored draft/; the last commit holding each is listed; draft/ is pruned after ${budgets(hub).draftDays} days.\n`;
-  const current = existsSync(index) ? readFileSync(index, 'utf8').replace(/\n*$/, '\n') : header;
+  const spec5Header = /^# Raw verification data kept in hub history\n\n(?:.+\n)*/;
+  const current = existsSync(index) ? readFileSync(index, 'utf8').replace(/\n*$/, '\n').replace(spec5Header, header) : header;
   const section = [
     `## ${candidates.length} raw file(s) moved on ${new Date().toISOString().slice(0, 10)}`,
     '',
@@ -163,11 +181,18 @@ export function compact(hub, slug, { apply }) {
     utimesSync(destination, now, now);
     removeEmptyParents(candidate.file, path.join(hub, 'plans', slug));
   }
-  for (const candidate of candidates.filter((entry) => entry.untrack)) git(hub, ['rm', '--cached', '-q', '--', candidate.relative]);
+  const untracked = candidates.filter((entry) => entry.untrack);
+  try {
+    for (const candidate of untracked) git(hub, ['rm', '--cached', '-q', '--', candidate.relative]);
+  } catch (error) {
+    throw new Error(`git rm --cached failed (${error.message}); ${moving.length} file(s) already moved to draft/ (${listPaths(moving.map((entry) => entry.target))}) and are not yet recorded in raw-index.md or committed — run hub.mjs checkpoint once git works, and untrack ${listPaths(untracked.map((entry) => entry.relative))} by hand`);
+  }
   appendToIndex(hub, slug, candidates);
   if (hasHistory(hub)) {
+    const indexRelative = `plans/${slug}/verification/raw-index.md`;
+    const paths = [...candidates.filter((entry) => entry.tracked).map((entry) => entry.relative), indexRelative];
     try {
-      checkpoint(hub, { message: `compact ${slug}: ${candidates.length} raw file(s) moved to draft/` });
+      checkpoint(hub, { message: `compact ${slug}: ${candidates.length} raw file(s) moved to draft/`, paths });
     } catch (error) {
       throw new Error(`The raw files already moved to draft/ and plans/${slug}/verification/raw-index.md was written, but the checkpoint failed: ${error.message}`);
     }
@@ -180,9 +205,10 @@ const formatBytes = (bytes) => bytes >= MEGABYTE ? `${(bytes / MEGABYTE).toFixed
 // Deletes only the draft/ entries staleDrafts lists (request folders and loose files); the draft/
 // folder itself and everything else in the hub are untouched.
 export function pruneDrafts(hub, { apply, olderThanDays }) {
-  const { stale, nested } = scanDrafts(hub, olderThanDays);
+  const { stale, nested, tracked } = scanDrafts(hub, olderThanDays);
   const limit = olderThanDays ?? budgets(hub).draftDays;
   for (const draft of nested) console.log(`${draft.relative}  holds a nested repository, not pruned (untouched for ${draft.days} days) — remove it by hand`);
+  for (const draft of tracked) console.log(`${draft.relative}  ${TRACKED_DRAFT_NOTE} (untouched for ${draft.days} days)`);
   if (!stale.length) {
     console.log(`No draft request is older than ${limit} days.`);
     return;
@@ -308,6 +334,10 @@ function scanDrafts(hub, olderThanDays) {
   const limit = olderThanDays ?? budgets(hub).draftDays;
   const stale = [];
   const nested = [];
+  const tracked = [];
+  const listed = spawnSync('git', ['-C', hub, ...GIT_OPTIONS, 'ls-files', '-z'], { encoding: 'utf8', maxBuffer: 256 * MEGABYTE });
+  const trackedPaths = listed.status === 0 ? listed.stdout.split('\0').filter(Boolean) : [];
+  const holdsTracked = (relative) => trackedPaths.some((file) => file === relative || file.startsWith(`${relative}/`));
   for (const folder of draftFolders(hub)) {
     for (const entry of readdirSync(folder, { withFileTypes: true })) {
       const full = path.join(folder, entry.name);
@@ -318,14 +348,15 @@ function scanDrafts(hub, olderThanDays) {
       const newest = stats.length ? Math.max(...stats.map((stat) => stat.mtimeMs)) : statSync(full).mtimeMs;
       if (ageInDays(newest) <= limit) continue;
       const item = { relative: toHubPath(hub, full), kind: entry.isDirectory() ? 'request' : 'file', days: ageInDays(newest), bytes: stats.reduce((sum, stat) => sum + stat.size, 0) };
-      (hasRepository ? nested : stale).push(item);
+      (hasRepository ? nested : holdsTracked(item.relative) ? tracked : stale).push(item);
     }
   }
-  return { stale, nested };
+  return { stale, nested, tracked };
 }
 
 export const staleDrafts = (hub, olderThanDays) => scanDrafts(hub, olderThanDays).stale;
 export const nestedRepositoryDrafts = (hub, olderThanDays) => scanDrafts(hub, olderThanDays).nested;
+export const trackedDrafts = (hub, olderThanDays) => scanDrafts(hub, olderThanDays).tracked;
 
 const listPaths = (paths) => paths.slice(0, LISTED_PATHS).join(', ') + (paths.length > LISTED_PATHS ? ` and ${paths.length - LISTED_PATHS} more` : '');
 
@@ -374,12 +405,18 @@ export function storageFindings(hub, slugs) {
     maintenance(`plans/${slug}: ${own.length} raw file(s) tracked by git (${megabytes(bytes)} MB), they belong in draft/ — hub.mjs compact ${slug} --apply moves them: ${listPaths(own.map((file) => file.relative))}`);
   }
   const loose = tracked.filter(({ relative }) => !inFeature.has(relative));
-  if (loose.length) maintenance(`${loose.length} raw file(s) tracked by git outside any feature, they belong in draft/ and hub.mjs compact cannot reach them; untrack each with git rm --cached <path> (the file stays on disk): ${listPaths(loose.map((file) => file.relative))}`);
+  const looseInDraft = loose.filter(({ relative }) => isDraftPath(relative));
+  const looseOutside = loose.filter(({ relative }) => !isDraftPath(relative));
+  if (looseOutside.length) maintenance(`${looseOutside.length} raw file(s) tracked by git outside any feature, hub.mjs compact cannot reach them; move each into a draft/ (the hub's draft/<YYYY-MM-DD>-<slug>/ or the owning feature's draft/), then untrack it with git rm --cached <path>, or the next checkpoint adds it again: ${listPaths(looseOutside.map((file) => file.relative))}`);
+  if (looseInDraft.length) maintenance(`${looseInDraft.length} raw file(s) tracked by git inside draft/, they already sit in the right place; untrack each with git rm --cached <path> (the file stays on disk): ${listPaths(looseInDraft.map((file) => file.relative))}`);
   for (const draft of staleDrafts(hub)) {
     maintenance(`${draft.relative}: draft ${draft.kind} untouched for ${draft.days} days (${megabytes(draft.bytes)} MB) — hub.mjs drafts prune lists what expired, --apply deletes it`);
   }
   for (const draft of nestedRepositoryDrafts(hub)) {
     maintenance(`${draft.relative}: draft request holds a nested repository, not pruned (untouched for ${draft.days} days) — remove it by hand`);
+  }
+  for (const draft of trackedDrafts(hub)) {
+    maintenance(`${draft.relative}: ${TRACKED_DRAFT_NOTE} (untouched for ${draft.days} days)`);
   }
   for (const message of evidenceFindings(hub, limits)) maintenance(message);
   for (const message of workRunFindings(files, limits)) maintenance(message);

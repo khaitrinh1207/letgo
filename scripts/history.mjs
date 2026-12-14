@@ -105,17 +105,46 @@ function automaticMessage(nameStatus) {
   return `${subject}\n\n${body.join('\n')}`;
 }
 
+// Index update for exactly `paths`: on-disk, non-ignored paths get staged; tracked paths missing from
+// disk are dropped from the index; the rest stay as the caller set them. Returns an error text or null.
+function stagePaths(hub, paths) {
+  const onDisk = paths.filter((relative) => existsSync(path.join(hub, relative)) && git(hub, ['check-ignore', '-q', '--', relative]).status !== 0);
+  const gone = paths.filter((relative) => !existsSync(path.join(hub, relative)) && git(hub, ['ls-files', '--error-unmatch', '--', relative]).status === 0);
+  for (const [gitArgs, files] of [[['add', '--all', '--'], onDisk], [['rm', '--cached', '--quiet', '--'], gone]]) {
+    if (!files.length) continue;
+    const result = git(hub, [...gitArgs, ...files]);
+    if (result.status !== 0) return result.stderr.trim() || `git ${gitArgs[0]} failed`;
+  }
+  return null;
+}
+
+// Staged changes outside `paths`, which belong to someone else's work in progress.
+function stagedOutside(hub, paths) {
+  const allowed = new Set(paths);
+  return gitOrThrow(hub, ['diff', '--cached', '--name-only', '-z']).split('\0').filter((relative) => relative && !allowed.has(relative));
+}
+
 // WHY: a Stop hook runs this after every agent turn. It must never block the turn, print into the
 // transcript, or fail loudly, so every refusal in automatic mode is silent and recorded instead.
-export function checkpoint(hub, { message, automatic }) {
+// `paths` (hub-relative) limits the commit to those files; the secret scan covers whatever is committed.
+export function checkpoint(hub, { message, automatic, paths }) {
   const refuse = (reason) => {
     if (automatic) return;
     throw new Error(reason);
   };
   if (!hasHistory(hub)) return refuse(`The hub at ${hub} has no history yet. Initialise it once with: git -C "${hub}" init`);
   if (existsSync(path.join(gitDirectory(hub), 'index.lock'))) return refuse('Another agent is committing to the hub right now; run checkpoint again in a moment.');
-  const staged = git(hub, ['add', '--all']);
-  if (staged.status !== 0) return refuse(staged.stderr.trim());
+  if (paths) {
+    const foreign = stagedOutside(hub, paths);
+    if (foreign.length) return refuse(`Checkpoint refused: the index already holds staged changes outside the requested paths (${foreign.slice(0, 5).join(', ')}); commit or unstage them first.`);
+  }
+  if (paths) {
+    const failure = stagePaths(hub, paths);
+    if (failure) return refuse(failure);
+  } else {
+    const staged = git(hub, ['add', '--all']);
+    if (staged.status !== 0) return refuse(staged.stderr.trim());
+  }
   const nameStatus = stagedNameStatus(hub);
   if (!nameStatus.length) {
     rmSync(blockedMarkerPath(hub), { force: true });

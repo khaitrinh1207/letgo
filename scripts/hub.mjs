@@ -719,7 +719,8 @@ function ephemeralEvidenceFindings() {
       const content = readFileSync(file, 'utf8');
       const count = content.match(ephemeralEvidence)?.length ?? 0;
       if (count) findings.push({ severity: 'metadata', message: `${relative}: ${count} citation(s) of /tmp or .superpowers evidence that no longer exists — copy the evidence into verification/, or cite a hub commit read back with hub.mjs show` });
-      const drafts = content.match(draftCitation)?.length ?? 0;
+      // compact's own `verification/raw-index.md` lists draft paths on purpose.
+      const drafts = relative.endsWith('/verification/raw-index.md') ? 0 : content.match(draftCitation)?.length ?? 0;
       if (drafts) findings.push({ severity: 'metadata', message: `${relative}: ${drafts} citation(s); it cites draft/ evidence that expires after ${DRAFT_AGE_DAYS} days — promote the file into evidence/ and cite that` });
     }
   }
