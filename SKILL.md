@@ -93,7 +93,10 @@ too; `lint` then skips its line budget, since the hub cannot shorten it.
   never stale. It ranks files, prints each file's best sections as `path:start-end` with the heading
   trail and document type, and the top section in full. The hub is written in English: query with the
   words and identifiers a design document would use. `--feature`, `--page`, `--full`, `--all`
-  (archive and skill references), `--json`. Output stays under ~20 KB. `draft/` is never indexed.
+  (archive and skill references), `--json`. Output stays under ~20 KB. `draft/` is never indexed by
+  default; `hub.mjs search "<terms>" --drafts` (or `rg --no-ignore <term> <dir>/draft`) reads drafts
+  when an earlier request's scratch is needed — it searches only draft Markdown and labels each hit
+  with its request folder and age.
 - `hub.mjs search --eval` scores retrieval against `_config/retrieval-eval.json` (recall@k, MRR,
   latency, output size). A case answers when a result is the listed file or contains its answer
   tokens, so moving or merging documents does not turn a right answer into a miss.
@@ -254,7 +257,7 @@ the question that decays without anyone noticing:
   `AGENTS.md` over 120 lines — compact by promoting, distilling, splitting at H2 and archiving,
   never by deleting history;
 - evidence cited under `/tmp` or an agent scratch directory, which no longer exists;
-- raw files git tracks outside `draft/`, drafts older than 30 days, a work run over 50 MB, evidence
+- raw files git tracks outside `draft/` (and any it still tracks inside it), draft requests older than 30 days, a work run over 50 MB, evidence
   over 512 KB a file or 5 MB a folder, and tracked documents that cite `draft/`; `issues.md` and
   `qa.md` obey the same document budget as routed documents;
 - a hub under git that stopped recording: a refused checkpoint, or changes uncommitted for 24 hours.

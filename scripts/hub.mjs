@@ -22,10 +22,12 @@ const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 
 const usage = `Usage: hub.mjs [--hub PATH] <command>
 
-  search "<terms>" [--feature SLUG] [--page N] [--limit N] [--full] [--all] [--json]
+  search "<terms>" [--feature SLUG] [--page N] [--limit N] [--full] [--all] [--drafts] [--json]
                           BM25 over every hub document: ranks files, prints the best sections of
                           each with line ranges, the top one in full. Query in the hub's English
                           vocabulary and identifiers. --all adds archive/ and skill references.
+                          --drafts searches only Markdown in draft/ folders (skipped otherwise),
+                          each hit labelled with its request folder and age in days.
   search --eval [FILE] [--raw]
                           Score search against a fixture (default _config/retrieval-eval.json):
                           recall@k, MRR, latency, output size, misses. --raw uses question text.
@@ -64,7 +66,7 @@ const usage = `Usage: hub.mjs [--hub PATH] <command>
                           outside draft/; --apply moves it into the nearest git-ignored draft/
                           and lists each move in verification/raw-index.md. Scripts stay.
   drafts prune [--older-than <days>] [--apply]
-                          List draft/ folders untouched longer than the limit (default
+                          List draft/ requests (folders or loose files) untouched longer than the limit (default
                           budgets.draftDays, 30) with their size; --apply deletes exactly those.
 
 Hub selection is fail-closed: --hub, else the hub this tool was installed into, else the
@@ -510,7 +512,7 @@ function driftedTools() {
 
 // Everything the frame scaffolds or generates. A project declares its own additions in
 // `_config/project.json` `topLevelExtensions`; anything else at the top level is a stray.
-const frameTopLevel = ['README.md', 'context', 'plans', 'memories', 'docs', 'environments', 'releases', 'skills', 'scripts', '_config', '_tools', '_graph.json', '.git', '.gitignore', '.ignore', '.env.agents'];
+const frameTopLevel = ['README.md', 'context', 'plans', 'memories', 'docs', 'environments', 'releases', 'skills', 'scripts', '_config', '_tools', '_graph.json', '.git', '.gitignore', '.ignore', '.env.agents', 'draft'];
 
 function unignoredHubEnv() {
   const envFile = path.join(hub, '.env.agents');
@@ -1071,6 +1073,7 @@ try {
       perPage: Number(option('--limit') ?? 8),
       full: args.includes('--full'),
       includeAll: args.includes('--all'),
+      drafts: args.includes('--drafts'),
       json: args.includes('--json'),
     });
   } else throw new Error(usage);

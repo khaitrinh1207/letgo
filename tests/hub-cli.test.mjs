@@ -323,6 +323,22 @@ test('doctor fails when draft/ is not git-ignored', () => {
   assert.match(result.stderr, /add draft\/ to \.gitignore/);
 });
 
+test('doctor accepts a hub-level draft/ folder', () => {
+  const hub = gitHub('.env.agents\ndraft/\n');
+  mkdirSync(path.join(hub, 'draft', '2026-12-01-q'), { recursive: true });
+  writeFileSync(path.join(hub, 'draft', '2026-12-01-q', 'a.md'), 'scratch\n');
+  const result = run(hub, 'doctor');
+  assert.doesNotMatch(result.stderr, /not part of the hub frame/);
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('doctor fails when only the hub-level draft/ is not ignored', () => {
+  const hub = gitHub('.env.agents\nplans/**/draft/\n');
+  const result = run(hub, 'doctor');
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /draft\/ is not git-ignored/);
+});
+
 test('doctor passes when draft/ is git-ignored', () => {
   const hub = gitHub('.env.agents\ndraft/\n');
   const result = run(hub, 'doctor');

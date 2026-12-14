@@ -42,9 +42,12 @@ same fact twice. Facts that disagree across two documents are worse than a fact 
 
 Raw output (screenshots, logs, JSON, PDFs, throwaway notes) goes under a git-ignored `draft/` folder
 — `work/<NN>-<slug>/draft/`, `plans/<feature>/draft/` or the hub's `draft/` — never into tracked
-folders. Drafts are never routed, searched or cited, and are pruned after 30 days
-(`hub.mjs drafts prune`); promote a file a reader must see into `evidence/` (≤512 KB a file).
-`hub.mjs compact <feature>` lists raw files git still tracks; `--apply` moves them into `draft/`.
+folders, in a per-request folder `draft/<YYYY-MM-DD>-<request-slug>/`. Drafts are never routed or
+cited, are skipped by default search (`hub.mjs search "<terms>" --drafts` reads them on demand), and
+each request is pruned 30 days after its last change (`hub.mjs drafts prune`); promote a file a
+reader must see into `evidence/` (≤512 KB a file).
+`hub.mjs compact <feature>` lists raw files git still tracks, outside or inside `draft/`; `--apply`
+moves the first into `draft/` and untracks the second.
 
 After changing plans, tooling or skills:
 

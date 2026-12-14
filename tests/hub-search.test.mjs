@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -126,4 +126,29 @@ test('search never returns draft/ content', () => {
   assert.equal(result.status, 0, result.stderr);
   const hits = JSON.parse(result.stdout).hits;
   assert.deepEqual(hits.map((hit) => hit.relative), ['plans/report-by-category/work/01-r/notes.md']);
+});
+
+test('search excludes draft/ by default and --drafts finds it with request and age', () => {
+  const hub = hubFixture();
+  const notes = 'plans/report-by-category/work/01-r/draft/2026-12-01-explain-x/notes.md';
+  write(hub, notes, '# Scratch\n\nThe zeppelin ratio was measured twice.\n');
+  const old = new Date(Date.now() - 3 * 86_400_000);
+  utimesSync(path.join(hub, notes), old, old);
+  assert.match(run(hub, 'search', 'zeppelin').stdout, /No match/);
+  const result = run(hub, 'search', 'zeppelin', '--drafts', '--json');
+  assert.equal(result.status, 0, result.stderr);
+  const json = JSON.parse(result.stdout);
+  assert.equal(json.hits.length, 1);
+  assert.equal(json.hits[0].type, 'draft');
+  assert.match(json.hits[0].relative, /2026-12-01-explain-x/);
+  assert.equal(json.hits[0].request, '2026-12-01-explain-x');
+  assert.equal(json.hits[0].ageDays, 3);
+  assert.match(run(hub, 'search', 'zeppelin', '--drafts').stdout, /\(draft; request 2026-12-01-explain-x; 3 days old\)/);
+});
+
+test('--drafts searches only drafts, including the hub-level draft/', () => {
+  const hub = hubFixture();
+  write(hub, 'draft/2026-12-02-q/a.md', '# Scratch\n\nThe quasar probe notes.\n');
+  const result = JSON.parse(run(hub, 'search', 'quasar', '--drafts', '--json').stdout);
+  assert.deepEqual(result.hits.map((hit) => hit.relative), ['draft/2026-12-02-q/a.md']);
 });

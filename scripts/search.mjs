@@ -45,7 +45,17 @@ const DOCUMENT_TYPES = [
   [/^docs\/registry\.yml/, 'BA document registry'],
 ];
 
-const documentType = (relative) => DOCUMENT_TYPES.find(([pattern]) => pattern.test(relative))?.[1] ?? 'document';
+const DAY_MS = 86_400_000;
+const draftSegments = (relative) => relative.split('/');
+// Only `search --drafts` indexes a draft/ folder, so any path with a `draft` segment is one.
+const isDraft = (relative) => draftSegments(relative).includes('draft');
+// The folder right under draft/ is the request; a file directly under draft/ has none.
+const draftRequest = (relative) => {
+  const segments = draftSegments(relative);
+  const at = segments.indexOf('draft');
+  return at + 2 < segments.length ? segments[at + 1] : null;
+};
+const documentType = (relative) => (isDraft(relative) ? 'draft' : DOCUMENT_TYPES.find(([pattern]) => pattern.test(relative))?.[1] ?? 'document');
 
 // U+0111 (d with stroke) has no Unicode decomposition, so NFD diacritic removal never folds it to d.
 export const normalizeText = (text) => text.normalize('NFC').replace(/đ/g, 'd').replace(/Đ/g, 'D');
@@ -77,32 +87,34 @@ async function loadDatabase() {
   }
 }
 
-function markdownDocuments(hub, { includeAll, feature }) {
+// `drafts` flips the walk: only Markdown inside a draft/ folder is returned, and nothing else is.
+function markdownDocuments(hub, { includeAll, feature, drafts = false }) {
   const root = feature ? path.join(hub, 'plans', feature) : hub;
   if (!existsSync(root)) throw new Error(`No such feature: plans/${feature}`);
   const found = [];
   const visited = new Set();
-  const walk = (directory) => {
+  const walk = (directory, inDraft) => {
     const real = realpathSync(directory);
     if (visited.has(real)) return;
     visited.add(real);
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
-      if (SKIPPED_DIRECTORIES.has(entry.name) || (!includeAll && entry.name === 'archive')) continue;
+      if (SKIPPED_DIRECTORIES.has(entry.name) && !(drafts && entry.name === 'draft')) continue;
+      if (!includeAll && entry.name === 'archive' && !inDraft) continue;
       const full = path.join(directory, entry.name);
       const stat = statSync(full, { throwIfNoEntry: false });
       if (!stat) continue;
       const relative = path.relative(hub, full).split(path.sep).join('/');
       // A directory holding its own `.git` is a vendored repository, not hub context.
       if (stat.isDirectory()) {
-        if (!existsSync(path.join(full, '.git'))) walk(full);
+        if (!existsSync(path.join(full, '.git'))) walk(full, inDraft || entry.name === 'draft');
       }
       // Reference material bundled with a skill would outrank project documents on generic terms.
-      else if (entry.name.endsWith('.md') && (includeAll || !relative.startsWith('skills/') || entry.name === 'SKILL.md')) {
+      else if (entry.name.endsWith('.md') && (drafts ? inDraft : includeAll || !relative.startsWith('skills/') || entry.name === 'SKILL.md')) {
         found.push({ relative, full, modified: stat.mtime });
       }
     }
   };
-  walk(root);
+  walk(root, false);
   return found;
 }
 
@@ -175,7 +187,7 @@ function featureLifecycles(hub) {
   return lifecycles;
 }
 
-export async function buildIndex(hub, { includeAll = false, feature } = {}) {
+export async function buildIndex(hub, { includeAll = false, feature, drafts = false } = {}) {
   const DatabaseSync = await loadDatabase();
   const database = new DatabaseSync(':memory:');
   database.exec("CREATE VIRTUAL TABLE documents USING fts5(pathwords, title, body, aliases, relative UNINDEXED, tokenize = 'porter unicode61 remove_diacritics 2')");
@@ -193,11 +205,11 @@ export async function buildIndex(hub, { includeAll = false, feature } = {}) {
     }
   };
   database.exec('BEGIN');
-  for (const file of markdownDocuments(hub, { includeAll, feature })) {
+  for (const file of markdownDocuments(hub, { includeAll, feature, drafts })) {
     const { title, sections } = splitSections(readFileSync(file.full, 'utf8'));
     store({ relative: file.relative, modified: file.modified, title, sections });
   }
-  if (!feature) for (const entry of registryDocuments(hub)) store(entry);
+  if (!feature && !drafts) for (const entry of registryDocuments(hub)) store(entry);
   database.exec('COMMIT');
   return { database, catalog, lifecycles: featureLifecycles(hub) };
 }
@@ -257,12 +269,14 @@ export function searchIndex(index, query, { page = 1, perPage = DEFAULT_FILES_PE
   const pageHits = ranked.slice((page - 1) * perPage, page * perPage);
   const hits = pageHits.map((row, offset) => {
     const entry = index.catalog.get(row.relative);
+    const draft = isDraft(entry.relative) ? { request: draftRequest(entry.relative), ageDays: Math.floor((Date.now() - entry.modified.getTime()) / DAY_MS) } : {};
     return {
       rank: (page - 1) * perPage + offset + 1,
       key: row.relative,
       relative: entry.relative,
       type: documentType(entry.relative),
       modified: entry.modified.toISOString().slice(0, 10),
+      ...draft,
       sections: bestSections(index, match, row.relative),
     };
   });
@@ -276,7 +290,7 @@ export function renderResults(index, result, { query, page, full = false }) {
   const lines = [`search "${query}" — files ${result.hits[0]?.rank ?? 0}–${result.hits.at(-1)?.rank ?? 0} of ${result.total} (BM25, best sections per file)`];
   for (const hit of result.hits) {
     const [best, ...others] = hit.sections;
-    lines.push('', `${hit.rank}. .agents/${hit.relative}:${best.start_line}-${best.end_line}  (${hit.type}; modified ${hit.modified})${featureTag(index, hit.relative)}`);
+    lines.push('', `${hit.rank}. .agents/${hit.relative}:${best.start_line}-${best.end_line}  (${hit.type === 'draft' ? `draft; ${hit.request ? `request ${hit.request}` : 'loose file'}; ${hit.ageDays} days old` : `${hit.type}; modified ${hit.modified}`})${featureTag(index, hit.relative)}`);
     lines.push(`   ${best.headings || '(top of document)'}`);
     const expanded = full || hit.rank === 1 ? sectionText(index, hit.key, best.start_line, full ? FULL_SECTION_CHARS : TOP_SECTION_CHARS) : '';
     if (expanded) lines.push(expanded.split('\n').map((line) => `   | ${line}`).join('\n'));

@@ -280,6 +280,16 @@ test('when antigravity is enabled and AGENTS.override.md exists, GEMINI.md must 
   assert.equal(ok.status, 0, ok.stderr);
 });
 
+test('lint does not flag a small issues.md or qa.md', () => {
+  const { hub } = workspaceFixture({
+    files: {
+      'plans/sample-feature/issues.md': '# Issues\n\nOne open item.\n',
+      'plans/sample-feature/qa.md': '# Decisions\n\n| D1 | Keep it. |\n',
+    },
+  });
+  assert.doesNotMatch(lint(hub), /(issues|qa)\.md: ~\d+ tokens/);
+});
+
 test('lint reports issues.md and qa.md over the document budget', () => {
   const { hub } = workspaceFixture({
     files: {

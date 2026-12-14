@@ -42,10 +42,11 @@ export function draftIgnoreProblem(hub) {
   const top = spawnSync('git', ['-C', hub, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' });
   if (top.status !== 0) return null;
   const repoRoot = top.stdout.trim();
-  // A run-level and a feature-level draft/ must both be ignored.
+  // A run-level, a feature-level and a hub-level draft/ must all be ignored.
   const probes = [
-    path.join(hub, 'plans', '_probe', 'work', '01-probe', 'draft', 'probe.png'),
-    path.join(hub, 'plans', '_probe', 'draft', 'probe.png'),
+    path.join(hub, 'plans', '_probe', 'work', '01-probe', 'draft', '_probe', 'probe.png'),
+    path.join(hub, 'plans', '_probe', 'draft', '_probe', 'probe.png'),
+    path.join(hub, 'draft', '_probe', 'probe.png'),
   ];
   const ignored = probes.every((probe) => spawnSync('git', ['-C', repoRoot, 'check-ignore', '-q', probe], { encoding: 'utf8' }).status === 0);
   return ignored ? null : `draft/ is not git-ignored in ${repoRoot} — add draft/ to .gitignore`;
@@ -176,7 +177,8 @@ export function compact(hub, slug, { apply }) {
 
 const formatBytes = (bytes) => bytes >= MEGABYTE ? `${(bytes / MEGABYTE).toFixed(1)} MB` : `${Math.ceil(bytes / 1024)} KB`;
 
-// Deletes only the draft/ folders staleDrafts lists; nothing else in the hub is touched.
+// Deletes only the draft/ entries staleDrafts lists (request folders and loose files); the draft/
+// folder itself and everything else in the hub are untouched.
 export function pruneDrafts(hub, { apply, olderThanDays }) {
   const stale = staleDrafts(hub, olderThanDays);
   const limit = olderThanDays ?? budgets(hub).draftDays;
@@ -186,11 +188,11 @@ export function pruneDrafts(hub, { apply, olderThanDays }) {
   }
   for (const draft of stale) console.log(`${draft.relative}  ${formatBytes(draft.bytes)}, untouched for ${draft.days} days`);
   if (!apply) {
-    console.log(`\n${stale.length} draft folder(s) older than ${limit} days. Run hub.mjs drafts prune --apply to delete them.`);
+    console.log(`\n${stale.length} draft request(s) older than ${limit} days. Run hub.mjs drafts prune --apply to delete them.`);
     return;
   }
   for (const draft of stale) rmSync(path.join(hub, draft.relative), { recursive: true, force: true });
-  console.log(`\nDeleted ${stale.length} draft folder(s).`);
+  console.log(`\nDeleted ${stale.length} draft request(s).`);
 }
 
 function staleScratchDirectories(hub) {
@@ -256,26 +258,40 @@ export function trackedRawFiles(hub, slug) {
   return trackedFiles(hub, slug ? [`plans/${slug}`] : contentScopes(hub)).filter(isRawOutput);
 }
 
-// A draft is aged by its newest file, because creating a directory stamps it with the current time.
-export function staleDrafts(hub, olderThanDays) {
-  const limit = olderThanDays ?? budgets(hub).draftDays;
+// Every `draft/` under plans/ and the hub-root `draft/`, as the directories to inspect.
+function draftFolders(hub) {
   const found = [];
   const walk = (directory) => {
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
       const full = path.join(directory, entry.name);
       if (isOutsideHubContent(full)) continue;
-      if (entry.name !== 'draft') {
-        walk(full);
-        continue;
-      }
-      const files = filesUnder(full).map((file) => statSync(file));
-      const newest = files.length ? Math.max(...files.map((stat) => stat.mtimeMs)) : statSync(full).mtimeMs;
-      if (ageInDays(newest) > limit) found.push({ relative: toHubPath(hub, full), days: ageInDays(newest), bytes: files.reduce((sum, stat) => sum + stat.size, 0) });
+      if (entry.name === 'draft') found.push(full);
+      else walk(full);
     }
   };
   const plans = path.join(hub, 'plans');
   if (existsSync(plans)) walk(plans);
+  const rootDraft = path.join(hub, 'draft');
+  if (existsSync(rootDraft) && statSync(rootDraft).isDirectory() && !isOutsideHubContent(rootDraft)) found.push(rootDraft);
+  return found;
+}
+
+// One entry per immediate child of a draft/ (a request folder, or a loose file), aged by its newest
+// file, because creating a directory stamps it with the current time. An old request is therefore
+// pruned while the same draft/ keeps receiving new ones.
+export function staleDrafts(hub, olderThanDays) {
+  const limit = olderThanDays ?? budgets(hub).draftDays;
+  const found = [];
+  for (const folder of draftFolders(hub)) {
+    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+      const full = path.join(folder, entry.name);
+      if (entry.isDirectory() ? isOutsideHubContent(full) : !entry.isFile()) continue;
+      const files = (entry.isDirectory() ? filesUnder(full) : [full]).map((file) => statSync(file));
+      const newest = files.length ? Math.max(...files.map((stat) => stat.mtimeMs)) : statSync(full).mtimeMs;
+      if (ageInDays(newest) > limit) found.push({ relative: toHubPath(hub, full), kind: entry.isDirectory() ? 'request' : 'file', days: ageInDays(newest), bytes: files.reduce((sum, stat) => sum + stat.size, 0) });
+    }
+  }
   return found;
 }
 
@@ -328,7 +344,7 @@ export function storageFindings(hub, slugs) {
   const loose = tracked.filter(({ relative }) => !inFeature.has(relative));
   if (loose.length) maintenance(`${loose.length} raw file(s) tracked by git outside any feature, they belong in draft/: ${listPaths(loose.map((file) => file.relative))}`);
   for (const draft of staleDrafts(hub)) {
-    maintenance(`${draft.relative}: draft untouched for ${draft.days} days (${megabytes(draft.bytes)} MB) — hub.mjs drafts prune lists what expired, --apply deletes it`);
+    maintenance(`${draft.relative}: draft ${draft.kind} untouched for ${draft.days} days (${megabytes(draft.bytes)} MB) — hub.mjs drafts prune lists what expired, --apply deletes it`);
   }
   for (const message of evidenceFindings(hub, limits)) maintenance(message);
   for (const message of workRunFindings(files, limits)) maintenance(message);

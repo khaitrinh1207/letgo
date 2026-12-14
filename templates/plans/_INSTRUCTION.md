@@ -68,7 +68,8 @@ owns it. Rules that follow from this:
   documents above.
 - **Raw output goes to `draft/`, never into tracked folders.** Screenshots, logs, JSON and PDFs an
   agent produces are written under a git-ignored `draft/` (see the scratch row above); `doctor`
-  fails when `.gitignore` lacks `draft/`. Nothing in `draft/` is routed, searched, linked or cited.
+  fails when `.gitignore` lacks `draft/`. Nothing in `draft/` is routed, linked or cited, and default search skips it;
+  `hub.mjs search "<terms>" --drafts` reads it on demand.
   Promote only what a reader must see into `evidence/`, within its size caps.
 - **Do not restate a decision.** The decision log defines it; every other document states the
   behaviour in its own words and cites the identifier parenthetically. Copying the rationale creates
@@ -143,8 +144,8 @@ When `lint` reports a document over its budget, apply these steps in order until
 
 Raw verification output (logs, JSON, CSV, text, screenshots, PDFs) must not stay tracked by git;
 the scripts, fixtures and QC tools that reproduce it stay.
-`node .agents/_tools/hub.mjs compact <feature>` lists the raw files git tracks outside `draft/`.
-With `--apply` it moves them into the nearest git-ignored `draft/` (untracking any already there),
+`node .agents/_tools/hub.mjs compact <feature>` lists the raw files git tracks outside `draft/`, and those it still tracks inside it.
+With `--apply` it moves the first into the nearest git-ignored `draft/` and untracks the second (they stay on disk),
 appends to `verification/raw-index.md` each file and the last commit that held it, and records a
 checkpoint only when the hub is a git repository. Because it changes the tree, run `--apply` only
 when the user asks. `node .agents/_tools/hub.mjs drafts prune [--older-than <days>]` lists the

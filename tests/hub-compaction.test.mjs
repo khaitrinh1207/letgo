@@ -188,8 +188,29 @@ test('drafts prune dry run deletes nothing; --apply deletes only drafts older th
   assert.ok(existsSync(path.join(hub, 'plans/sample-feature/work/01-old/draft/a.png')));
   const applied = run(hub, 'drafts', 'prune', '--apply');
   assert.equal(applied.status, 0, applied.stderr);
-  assert.equal(existsSync(path.join(hub, 'plans/sample-feature/work/01-old/draft')), false);
+  assert.equal(existsSync(path.join(hub, 'plans/sample-feature/work/01-old/draft/a.png')), false);
   assert.ok(existsSync(path.join(hub, 'plans/sample-feature/work/02-new/draft/b.png')));
+});
+
+test('staleDrafts ages each request folder separately and prune deletes only the old one', () => {
+  const hub = hubFixture();
+  const draft = 'plans/sample-feature/work/01-r/draft';
+  write(hub, `${draft}/2026-10-01-old-request/a.png`, 'png', { ageDays: 40 });
+  write(hub, `${draft}/2026-10-01-old-request/deep/b.log`, 'log', { ageDays: 41 });
+  write(hub, `${draft}/2026-12-13-new-request/c.png`, 'png', { ageDays: 1 });
+  write(hub, 'draft/2026-10-02-hub-request/d.md', 'note', { ageDays: 45 });
+  write(hub, 'draft/loose-old.txt', 'x', { ageDays: 50 });
+  const dry = run(hub, 'drafts', 'prune');
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.match(dry.stdout, /work\/01-r\/draft\/2026-10-01-old-request\b/);
+  assert.match(dry.stdout, /^draft\/2026-10-02-hub-request /m);
+  assert.match(dry.stdout, /^draft\/loose-old\.txt /m);
+  assert.doesNotMatch(dry.stdout, /new-request/);
+  assert.equal(run(hub, 'drafts', 'prune', '--apply').status, 0);
+  assert.equal(existsSync(path.join(hub, draft, '2026-10-01-old-request')), false);
+  assert.equal(existsSync(path.join(hub, 'draft/2026-10-02-hub-request')), false);
+  assert.equal(existsSync(path.join(hub, 'draft/loose-old.txt')), false);
+  assert.ok(existsSync(path.join(hub, draft, '2026-12-13-new-request/c.png')));
 });
 
 test('drafts prune --older-than overrides the default limit', () => {
@@ -244,9 +265,9 @@ test('lint does not count tooling fixtures under skills/ as raw output', () => {
 
 test('lint reports a draft untouched for 31 days', () => {
   const hub = hubFixture();
-  write(hub, 'plans/sample-feature/work/01-r/draft/a.png', 'png', { ageDays: 31 });
+  write(hub, 'plans/sample-feature/work/01-r/draft/2026-11-01-old-request/a.png', 'png', { ageDays: 31 });
   const output = lintOutput(hub);
-  assert.match(output, /untouched for 31 days/);
+  assert.match(output, /work\/01-r\/draft\/2026-11-01-old-request: draft request untouched for 31 days/);
   assert.match(output, /hub\.mjs drafts prune/);
 });
 
