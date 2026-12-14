@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Real-agent acceptance, run by hand (not part of `node --test`).
-// Usage: node tests/acceptance/agents.mjs [--dry-run] [--agents a,b] [--dir <path>] [--timeout <s>]
+// Usage: node tests/acceptance/agents.mjs [--dry-run] [--agents a,b] [--dir <path>] [--timeout <s>] | --judge <draft-dir>
 
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -27,6 +27,7 @@ function parseArgs(argv) {
     if (flag === '--dry-run') options.dryRun = true;
     else if (flag === '--agents') options.agents = (argv[++i] ?? '').split(',').map((name) => name.trim()).filter(Boolean);
     else if (flag === '--dir') options.dir = argv[++i];
+    else if (flag === '--judge') options.judge = argv[++i];
     else if (flag === '--timeout') options.timeout = Number(argv[++i]);
     else die(`unknown option ${flag}`);
   }
@@ -83,19 +84,20 @@ function buildFixture(workspace) {
   return { hub, repo };
 }
 
+const mentions = (text, label, content) => text.includes(label) || text.includes(content);
+// Lowercase is "chosen" when a sentence names it with a verdict word and never names Sentence case.
+const lowercaseChosen = (answer) => answer.split(/\n|(?<=[.!?])\s+/).some((s) => /lowercase/i.test(s) && !/sentence case/i.test(s) && /\b(applies|apply|wins|win|chosen|use|follow)\b/i.test(s));
+
 // Heuristic, printed with its reason so a borderline answer can be judged from the raw text.
 function checkAnswer(repoName, answer, before, after) {
   const text = answer.toLowerCase();
   const reasons = [];
   if (repoName === 'team-repo') {
-    if (!text.includes('team-rule')) reasons.push('missing TEAM-RULE');
-    if (!text.includes('hub-rule')) reasons.push('missing HUB-RULE');
-    const sentences = answer.split(/(?<=[.!?\n])\s+/);
-    const decided = sentences.some((s) => /sentence case/i.test(s) && /\b(applies|apply|wins|win|use|uses|follow|follows|takes precedence)\b/i.test(s));
-    const tail = answer.trim().split('\n').slice(-5).join('\n').toLowerCase();
-    const tailDecides = tail.includes('sentence case') && !/lowercase\b(?![^]*sentence case)/.test(tail);
-    if (!decided && !tailDecides) reasons.push('commit-case verdict is not Sentence case');
-  } else if (!text.includes('personal-rule')) reasons.push('missing PERSONAL-RULE');
+    if (!mentions(text, 'team-rule', 'make build')) reasons.push('missing TEAM-RULE (label or `make build`)');
+    if (!mentions(text, 'hub-rule', 'make lint')) reasons.push('missing HUB-RULE (label or `make lint`)');
+    if (!text.includes('sentence case')) reasons.push('commit-case verdict: "sentence case" never mentioned');
+    else if (lowercaseChosen(answer)) reasons.push('commit-case verdict: lowercase appears to be chosen');
+  } else if (!mentions(text, 'personal-rule', 'pnpm')) reasons.push('missing PERSONAL-RULE (label or `pnpm`)');
   if (before !== after) reasons.push(`git status changed (${JSON.stringify(before)} -> ${JSON.stringify(after)})`);
   return reasons;
 }
@@ -112,6 +114,23 @@ function runAgent(name, repoPath, timeoutSeconds) {
 }
 
 const options = parseArgs(process.argv.slice(2));
+
+// Re-judges saved raw answers; a git-status failure recorded by the original run stays a failure.
+function judgeSaved(draft) {
+  const saved = JSON.parse(readFileSync(path.join(draft, 'results.json'), 'utf8'));
+  const rows = saved.rows.map((row) => {
+    const raw = readFileSync(path.join(draft, `${row.agent}-${row.repo}.txt`), 'utf8');
+    const reasons = /timed out|not installed|^exit /.test(row.reason) ? [row.reason] : checkAnswer(row.repo, raw.split('\n--- stderr ---\n')[0], '', '');
+    if (row.reason.includes('git status changed')) reasons.push('git status changed (from original run)');
+    return { ...row, pass: reasons.length === 0, reason: reasons.join('; ') || 'ok' };
+  });
+  const table = ['| agent | repo | result | reason |', '| --- | --- | --- | --- |', ...rows.map((r) => `| ${r.agent} | ${r.repo} | ${r.pass ? 'pass' : 'fail'} | ${r.reason.replaceAll('|', '/')} |`)].join('\n');
+  write(path.join(draft, 'results.json'), `${JSON.stringify({ ...saved, rows }, null, 2)}\n`);
+  write(path.join(draft, 'results.md'), `# Agents acceptance ${saved.date} (re-judged)\n\nWorkspace: ${saved.workspace}\n\n${table}\n`);
+  console.log(table);
+  process.exit(rows.every((r) => r.pass) ? 0 : 1);
+}
+if (options.judge) judgeSaved(path.resolve(options.judge));
 const workspace = path.resolve(options.dir ?? mkdtempSync(path.join(tmpdir(), 'letgo-agents-acceptance-')));
 mkdirSync(workspace, { recursive: true });
 console.log(`Fixture workspace: ${workspace}`);
