@@ -4,6 +4,7 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
+import { contentScopes, isExemptPath, isRawOutput, rawFileExemptions } from './rawfiles.mjs';
 
 // Harnesses replace long shell output with a truncated preview (Claude Code past ~30 KB, Codex at
 // its token limit), so every response stays under this budget and pages instead.
@@ -12,6 +13,7 @@ const PAGE_LINES = 300;
 const FILES_PER_COMMIT = 15;
 const DEFAULT_HISTORY_LIMIT = 20;
 const UNCOMMITTED_LIMIT_HOURS = 24;
+const STRAY_RAW_LISTED = 10;
 const BLOCKED_MARKER = 'letgo-checkpoint-blocked.json';
 
 const JWT = /eyJ[A-Za-z0-9_-]{10,}\.([A-Za-z0-9_-]{10,})\.[A-Za-z0-9_-]{5,}/g;
@@ -124,6 +126,17 @@ function stagedOutside(hub, paths) {
   return gitOrThrow(hub, ['diff', '--cached', '--name-only', '-z']).split('\0').filter((relative) => relative && !allowed.has(relative));
 }
 
+// Added (not modified) raw files, by lint's definition, that sit outside draft/ and evidence/ and
+// are not exempt. A file already in history may keep changing.
+function newRawFilesOutsideDrafts(hub, nameStatus) {
+  const { entries } = rawFileExemptions(hub);
+  const scopes = contentScopes(hub);
+  return nameStatus
+    .filter((entry) => entry.status === 'A' && scopes.includes(entry.path.split('/')[0]))
+    .map((entry) => entry.path)
+    .filter((relative) => isRawOutput({ relative }) && !relative.split('/').includes('draft') && !isExemptPath(relative, entries));
+}
+
 // WHY: a Stop hook runs this after every agent turn. It must never block the turn, print into the
 // transcript, or fail loudly, so every refusal in automatic mode is silent and recorded instead.
 // `paths` (hub-relative) limits the commit to those files; the secret scan covers whatever is committed.
@@ -150,6 +163,13 @@ export function checkpoint(hub, { message, automatic, paths }) {
     rmSync(blockedMarkerPath(hub), { force: true });
     if (!automatic) console.log('Nothing to checkpoint: the hub matches its last commit.');
     return;
+  }
+  const strayRaw = newRawFilesOutsideDrafts(hub, nameStatus);
+  if (strayRaw.length) {
+    git(hub, ['reset', '--quiet']);
+    const shown = strayRaw.slice(0, STRAY_RAW_LISTED).map((relative) => `  ${relative}`).join('\n');
+    const more = strayRaw.length > STRAY_RAW_LISTED ? `\n  … ${strayRaw.length - STRAY_RAW_LISTED} more` : '';
+    return refuse(`Checkpoint refused: ${strayRaw.length} new raw file(s) would enter history.\n${shown}${more}\nMove them under the request's draft/<YYYY-MM-DD>-<slug>/, or into evidence/ if a document cites them, or declare rawFileExemptions with a reason in _config/project.json; then run checkpoint again.`);
   }
   const secretEnvFiles = nameStatus
     .filter((entry) => entry.status !== 'D' && /(?:^|\/)\.env\.agents$/.test(entry.path))

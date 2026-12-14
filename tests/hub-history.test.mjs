@@ -160,3 +160,58 @@ test('doctor flags an unignored .env.agents and checkpoint refuses to commit it'
   const staged = spawnSync('git', ['-C', hub, 'diff', '--cached', '--name-only'], { encoding: 'utf8' }).stdout.trim();
   assert.equal(staged, '', 'refused checkpoint must leave nothing staged');
 });
+
+// A2: new raw files only under draft/ or evidence/, or declared in rawFileExemptions
+const stagedNames = (hub) => spawnSync('git', ['-C', hub, 'diff', '--cached', '--name-only'], { encoding: 'utf8' }).stdout.trim();
+const put = (hub, relative, content) => {
+  mkdirSync(path.dirname(path.join(hub, relative)), { recursive: true });
+  writeFileSync(path.join(hub, relative), content);
+};
+
+test('checkpoint refuses a new raw file outside draft/ and evidence/ and says where to put it', () => {
+  const hub = hubFixture();
+  put(hub, 'plans/sample-feature/work/01-r/qc/shot.png', 'png');
+  put(hub, 'plans/sample-feature/notes.md', '# Notes\n');
+  const result = run(hub, 'checkpoint');
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /qc\/shot\.png/);
+  assert.match(result.stderr, /draft\/<YYYY-MM-DD>-<slug>\//);
+  assert.match(result.stderr, /evidence\//);
+  assert.match(result.stderr, /rawFileExemptions/);
+  assert.equal(commitCount(hub), 0);
+  assert.equal(stagedNames(hub), '');
+  const auto = run(hub, 'checkpoint', '--auto');
+  assert.equal(auto.status, 0);
+  assert.equal(auto.stderr, '');
+  assert.equal(commitCount(hub), 0, 'auto follows the same rule');
+});
+
+test('checkpoint lists at most 10 refused raw files', () => {
+  const hub = hubFixture();
+  for (let index = 0; index < 12; index += 1) put(hub, `plans/sample-feature/out/r${index}.json`, '{}');
+  const result = run(hub, 'checkpoint');
+  assert.equal(result.status, 1);
+  assert.equal(result.stderr.match(/r\d+\.json/g).length, 10);
+});
+
+test('checkpoint accepts a new raw file under evidence/, an exempt path, or outside the content scopes', () => {
+  const hub = hubFixture();
+  put(hub, '_config/project.json', JSON.stringify({ rawFileExemptions: [{ path: 'plans/sample-feature/ledger', reason: 'live ledger' }] }));
+  put(hub, 'plans/sample-feature/evidence/shot.png', 'png');
+  put(hub, 'plans/sample-feature/ledger/state.json', '{}');
+  put(hub, 'package.json', '{}');
+  const result = run(hub, 'checkpoint');
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(commitCount(hub), 1);
+});
+
+test('checkpoint lets an already tracked raw file keep changing', () => {
+  const hub = hubFixture();
+  put(hub, 'plans/sample-feature/out/state.json', '{"n":1}');
+  spawnSync('git', ['-C', hub, 'add', '-A'], { encoding: 'utf8' });
+  spawnSync('git', ['-C', hub, 'commit', '--quiet', '-m', 'seed'], { encoding: 'utf8', env: { ...process.env, ...identity } });
+  put(hub, 'plans/sample-feature/out/state.json', '{"n":2}');
+  const result = run(hub, 'checkpoint');
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(commitCount(hub), 2);
+});
