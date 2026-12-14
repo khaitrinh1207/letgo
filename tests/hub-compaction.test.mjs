@@ -570,6 +570,14 @@ test('lint prints one stale exemption line per exemption matching no tracked fil
   assert.match(lines[0], /plans\/sample-feature\/gone/);
 });
 
+test('an exemption matching a tracked file outside the content scopes is not stale', () => {
+  const hub = hubFixture();
+  write(hub, 'tools/fixtures/live.json', '{}');
+  exempt(hub, [{ path: 'tools/fixtures', reason: 'tool fixtures' }]);
+  commitAll(hub);
+  assert.doesNotMatch(lintOutput(hub), /stale exemption/);
+});
+
 test('compact never moves an exempt file', () => {
   const hub = hubFixture();
   write(hub, '.gitignore', 'draft/\n');
@@ -586,7 +594,7 @@ test('compact never moves an exempt file', () => {
 });
 
 test('doctor rejects a malformed rawFileExemptions declaration', () => {
-  for (const bad of ['x', [{ reason: 'r' }], [{ path: 'a', reason: '' }], [{ path: '/abs/a', reason: 'r' }], [{ path: '../out', reason: 'r' }], [{ path: 'a/../../b', reason: 'r' }]]) {
+  for (const bad of ['x', [{ reason: 'r' }], [{ path: 'a', reason: '' }], [{ path: '/abs/a', reason: 'r' }], [{ path: '../out', reason: 'r' }], [{ path: 'a/../../b', reason: 'r' }], [{ path: ' /abs/a', reason: 'r' }]]) {
     const hub = hubFixture();
     write(hub, '.gitignore', 'draft/\n');
     exempt(hub, bad);

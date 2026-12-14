@@ -132,7 +132,7 @@ function newRawFilesOutsideDrafts(hub, nameStatus) {
   const { entries } = rawFileExemptions(hub);
   const scopes = contentScopes(hub);
   return nameStatus
-    .filter((entry) => entry.status === 'A' && scopes.includes(entry.path.split('/')[0]))
+    .filter((entry) => entry.status === 'A' && scopes.some((scope) => entry.path === scope || entry.path.startsWith(`${scope}/`)))
     .map((entry) => entry.path)
     .filter((relative) => isRawOutput({ relative }) && !relative.split('/').includes('draft') && !isExemptPath(relative, entries));
 }
@@ -158,14 +158,22 @@ export function checkpoint(hub, { message, automatic, paths }) {
     const staged = git(hub, ['add', '--all']);
     if (staged.status !== 0) return refuse(staged.stderr.trim());
   }
-  const nameStatus = stagedNameStatus(hub);
+  let nameStatus = stagedNameStatus(hub);
   if (!nameStatus.length) {
     rmSync(blockedMarkerPath(hub), { force: true });
     if (!automatic) console.log('Nothing to checkpoint: the hub matches its last commit.');
     return;
   }
   const strayRaw = newRawFilesOutsideDrafts(hub, nameStatus);
-  if (strayRaw.length) {
+  if (strayRaw.length && automatic) {
+    // Only the refused paths leave the index; the rest still commits, and the marker says what was left out.
+    git(hub, ['rm', '--cached', '--quiet', '--force', '--', ...strayRaw]);
+    nameStatus = stagedNameStatus(hub);
+    if (!nameStatus.length) {
+      writeFileSync(blockedMarkerPath(hub), `${JSON.stringify({ blockedAt: new Date().toISOString(), secrets: [], rawFiles: strayRaw }, null, 2)}\n`);
+      return;
+    }
+  } else if (strayRaw.length) {
     git(hub, ['reset', '--quiet']);
     const shown = strayRaw.slice(0, STRAY_RAW_LISTED).map((relative) => `  ${relative}`).join('\n');
     const more = strayRaw.length > STRAY_RAW_LISTED ? `\n  … ${strayRaw.length - STRAY_RAW_LISTED} more` : '';
@@ -182,7 +190,9 @@ export function checkpoint(hub, { message, automatic, paths }) {
   }
   const committed = git(hub, ['commit', '--quiet', '-m', message ? message : automaticMessage(nameStatus)]);
   if (committed.status !== 0) return refuse(committed.stderr.trim() || 'git commit failed');
-  rmSync(blockedMarkerPath(hub), { force: true });
+  if (automatic && strayRaw.length) {
+    writeFileSync(blockedMarkerPath(hub), `${JSON.stringify({ blockedAt: new Date().toISOString(), secrets: [], rawFiles: strayRaw }, null, 2)}\n`);
+  } else rmSync(blockedMarkerPath(hub), { force: true });
   if (!automatic) console.log(gitOrThrow(hub, ['log', '-1', '--format=%h %s']).trim());
 }
 
@@ -329,9 +339,14 @@ export function historyFindings(hub) {
   if (!hasHistory(hub)) return [];
   const findings = [];
   if (existsSync(blockedMarkerPath(hub))) {
-    const { blockedAt, secrets } = JSON.parse(readFileSync(blockedMarkerPath(hub), 'utf8'));
-    const sample = secrets.slice(0, 3).map((finding) => `${finding.file}:${finding.line} (${finding.kind})`).join(', ');
-    findings.push({ severity: 'metadata', message: `checkpoint has been refusing since ${blockedAt} because of ${secrets.length} secret-shaped value(s): ${sample} — move them into a git-ignored *.local.* file` });
+    const { blockedAt, secrets = [], rawFiles = [] } = JSON.parse(readFileSync(blockedMarkerPath(hub), 'utf8'));
+    if (secrets.length) {
+      const sample = secrets.slice(0, 3).map((finding) => `${finding.file}:${finding.line} (${finding.kind})`).join(', ');
+      findings.push({ severity: 'metadata', message: `checkpoint has been refusing since ${blockedAt} because of ${secrets.length} secret-shaped value(s): ${sample} — move them into a git-ignored *.local.* file` });
+    }
+    if (rawFiles.length) {
+      findings.push({ severity: 'metadata', message: `checkpoint left out ${rawFiles.length} new raw file(s) since ${blockedAt}: ${rawFiles.slice(0, STRAY_RAW_LISTED).join(', ')} — move them under draft/ or evidence/, or declare rawFileExemptions` });
+    }
   }
   const { count, hours } = pendingChangesSinceLastCommit(hub);
   if (count && hours > UNCOMMITTED_LIMIT_HOURS) {

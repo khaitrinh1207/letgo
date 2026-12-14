@@ -23,7 +23,7 @@ const megabytes = (bytes) => Math.round(bytes / MEGABYTE);
 const toHubPath = (hub, file) => path.relative(hub, file).split(path.sep).join('/');
 
 function git(hub, gitArgs) {
-  const result = spawnSync('git', ['-C', hub, ...GIT_OPTIONS, ...gitArgs], { encoding: 'utf8' });
+  const result = spawnSync('git', ['-C', hub, ...GIT_OPTIONS, ...gitArgs], { encoding: 'utf8', maxBuffer: 256 * MEGABYTE });
   if (result.status !== 0) throw new Error(result.stderr.trim() || `git ${gitArgs.join(' ')} failed`);
   return result.stdout.trim();
 }
@@ -392,9 +392,10 @@ export function storageFindings(hub, slugs) {
   const files = trackedFiles(hub, contentScopes(hub));
   const { entries: exemptions } = rawFileExemptions(hub);
   const tracked = files.filter(isRawOutput).filter(({ relative }) => !isExemptPath(relative, exemptions));
-  if (hasHistory(hub)) {
+  if (hasHistory(hub) && exemptions.length) {
+    const everyTracked = trackedFiles(hub, ['.']);
     for (const { path: exempt } of exemptions) {
-      if (!files.some(({ relative }) => isExemptPath(relative, [{ path: exempt }]))) maintenance(`stale exemption: rawFileExemptions path ${exempt} matches no tracked file — remove it from _config/project.json`);
+      if (!everyTracked.some(({ relative }) => isExemptPath(relative, [{ path: exempt }]))) maintenance(`stale exemption: rawFileExemptions path ${exempt} matches no tracked file — remove it from _config/project.json`);
     }
   }
   const inFeature = new Set();

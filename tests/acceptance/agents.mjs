@@ -180,8 +180,10 @@ if (options.dryRun) {
   process.exit(0);
 }
 
-const date = new Date().toISOString().slice(0, 10);
-const clock = new Date().toTimeString().slice(0, 5).replace(':', '');
+const now = new Date();
+const pad = (number) => String(number).padStart(2, '0');
+const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+const clock = `${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
 const draft = path.join(hub, 'draft', `${date}-agents-acceptance-${clock}`);
 mkdirSync(draft, { recursive: true });
 const rows = [];

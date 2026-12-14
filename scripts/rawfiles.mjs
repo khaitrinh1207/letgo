@@ -33,8 +33,9 @@ export const isRawOutput = ({ relative }) => RAW_DATA_EXTENSIONS.has(path.extnam
 // absolute, or reaches outside the hub.
 function normalizeExemptionPath(value) {
   if (typeof value !== 'string' || value.trim() === '') return null;
-  if (path.posix.isAbsolute(value) || path.win32.isAbsolute(value)) return null;
-  const normalized = path.posix.normalize(value.trim().replaceAll('\\', '/')).replace(/\/+$/, '');
+  const trimmed = value.trim();
+  if (path.posix.isAbsolute(trimmed) || path.win32.isAbsolute(trimmed)) return null;
+  const normalized = path.posix.normalize(trimmed.replaceAll('\\', '/')).replace(/\/+$/, '');
   return normalized === '' || normalized === '.' || normalized === '..' || normalized.startsWith('../') ? null : normalized;
 }
 

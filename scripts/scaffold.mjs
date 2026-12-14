@@ -274,12 +274,13 @@ for (const repository of repositories) {
     continue;
   }
   if (repository.ownership === 'team') created += ensureOverlaySource(repository);
-  if (applyRepositoryOwnership(repository) && repository.ownership === 'team') wiredTeam.push(repository);
+  if (repository.ownership === 'team') wiredTeam.push(repository);
+  else applyRepositoryOwnership(repository);
 }
 for (const entry of unmatched) console.log(`[skip ] ${entry} (matches no repository id or path in ${path.relative(workspace, recordedConfigFile)}); add { "id": "${entry}", "path": "<path>" } to ${path.relative(hub, recordedConfigFile)} repositories, then re-run`);
 // After the repositories, so the links in it match the files ownership left behind.
 created += writeIfMissing(workspace, 'AGENTS.md', render('AGENTS.md.tmpl'));
-// Team overlays embed the workspace AGENTS.md, which may only exist now.
+// Team overlays embed the workspace AGENTS.md, so they are applied once it exists.
 for (const repository of wiredTeam) applyRepositoryOwnership(repository);
 for (const directory of ['skills', 'plans', 'context']) mkdirSync(path.join(hub, directory), { recursive: true });
 

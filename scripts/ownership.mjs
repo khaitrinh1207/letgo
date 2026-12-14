@@ -335,7 +335,8 @@ function scanJson(text, from = 0) {
   const scanString = () => {
     const start = pos;
     pos += 1;
-    while (text[pos] !== '"') pos += text[pos] === '\\' ? 2 : 1;
+    while (pos < text.length && text[pos] !== '"') pos += text[pos] === '\\' ? 2 : 1;
+    if (pos >= text.length) throw new Error('unterminated string');
     pos += 1;
     return { start, end: pos, type: 'string' };
   };
@@ -350,6 +351,7 @@ function scanJson(text, from = 0) {
       pos += 1;
       skipSpace();
       while (text[pos] !== close) {
+        if (pos >= text.length) throw new Error('unterminated value');
         const memberStart = pos;
         const key = isObject ? scanString() : null;
         if (isObject) { skipSpace(); if (text[pos] !== ':') throw new Error('expected a colon'); pos += 1; }

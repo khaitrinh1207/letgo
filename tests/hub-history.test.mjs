@@ -183,7 +183,8 @@ test('checkpoint refuses a new raw file outside draft/ and evidence/ and says wh
   const auto = run(hub, 'checkpoint', '--auto');
   assert.equal(auto.status, 0);
   assert.equal(auto.stderr, '');
-  assert.equal(commitCount(hub), 0, 'auto follows the same rule');
+  assert.equal(commitCount(hub), 1, 'auto commits the allowed files and leaves the raw one out');
+  assert.doesNotMatch(spawnSync('git', ['-C', hub, 'show', '--name-only', '--format=', 'HEAD'], { encoding: 'utf8' }).stdout, /shot\.png/);
 });
 
 test('checkpoint lists at most 10 refused raw files', () => {
@@ -203,6 +204,37 @@ test('checkpoint accepts a new raw file under evidence/, an exempt path, or outs
   const result = run(hub, 'checkpoint');
   assert.equal(result.status, 0, result.stderr);
   assert.equal(commitCount(hub), 1);
+});
+
+test('checkpoint --auto commits the allowed changes, unstages only the stray raw file and records why', () => {
+  const hub = hubFixture();
+  put(hub, 'plans/sample-feature/out/state.json', '{"n":1}');
+  spawnSync('git', ['-C', hub, 'add', '-A'], { encoding: 'utf8' });
+  spawnSync('git', ['-C', hub, 'commit', '--quiet', '-m', 'seed'], { encoding: 'utf8', env: { ...process.env, ...identity } });
+  put(hub, 'plans/sample-feature/out/state.json', '{"n":2}');
+  put(hub, 'plans/sample-feature/out/stray.png', 'png');
+  const auto = run(hub, 'checkpoint', '--auto');
+  assert.equal(auto.status, 0);
+  assert.equal(auto.stderr, '');
+  assert.equal(commitCount(hub), 2);
+  assert.equal(spawnSync('git', ['-C', hub, 'show', '--name-only', '--format=', 'HEAD'], { encoding: 'utf8' }).stdout.trim(), 'plans/sample-feature/out/state.json');
+  assert.equal(stagedNames(hub), '');
+  assert.ok(existsSync(path.join(hub, 'plans/sample-feature/out/stray.png')), 'the file stays on disk');
+  assert.match(run(hub, 'lint').stdout, /checkpoint left out 1 new raw file\(s\).*out\/stray\.png/);
+  rmSync(path.join(hub, 'plans/sample-feature/out/stray.png'));
+  assert.equal(run(hub, 'checkpoint', '--auto').status, 0);
+  assert.doesNotMatch(run(hub, 'lint').stdout, /checkpoint left out/);
+});
+
+test('a nested topLevelExtensions entry puts its raw files in the checkpoint scope', () => {
+  const hub = hubFixture();
+  put(hub, '_config/project.json', JSON.stringify({ topLevelExtensions: ['reports/proof'] }));
+  put(hub, 'reports/proof/a.json', '{}');
+  put(hub, 'reports/other/b.json', '{}');
+  const result = run(hub, 'checkpoint');
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /reports\/proof\/a\.json/);
+  assert.doesNotMatch(result.stderr, /reports\/other/);
 });
 
 test('checkpoint lets an already tracked raw file keep changing', () => {

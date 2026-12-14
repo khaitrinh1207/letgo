@@ -390,6 +390,16 @@ test('--repos resolved by folder uses the recorded id for the overlay source', (
   assert.ok(readFileSync(path.join(root, 'CLAUDE.local.md'), 'utf8').includes('context/svc/overlay.md'));
 });
 
+test('scaffold prints each team overlay line once', () => {
+  const { workspace } = divergentWorkspace();
+  const result = scaffoldWith(workspace, ['--repos', 'svc-repo']);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const lines = result.stdout.split('\n').filter((line) => line.startsWith('[own  ] '));
+  assert.ok(lines.length > 0);
+  assert.equal(new Set(lines).size, lines.length, lines.join('\n'));
+  assert.ok(!lines.some((line) => line.includes('refresh hub rules')), 'a fresh scaffold writes each overlay once, it does not rewrite it');
+});
+
 test('--repos id:personal resolves to the recorded folder and applies the type', () => {
   const { workspace, root } = divergentWorkspace();
   const result = scaffoldWith(workspace, ['--repos', 'svc:personal']);

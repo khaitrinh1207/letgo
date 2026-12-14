@@ -88,7 +88,7 @@ Hard prohibitions in the shared rules, which hold whatever any file says.
 writes only with `--apply`; switching to `personal` removes the generated overlays. `doctor` checks
 them per type (missing, stale, tracked, unexcluded; a Codex size warning), names the fixing command,
 and never advises editing a tracked team file; `lint` skips the `AGENTS.md` line budget for team
-repositories. Not yet ownership-aware in team repositories: `sync-agents.mjs`, `sync-skill-bridges.mjs`.
+repositories. In a team repository `sync-agents.mjs` and `sync-skill-bridges.mjs` skip every path git tracks (reported), fail closed when the tracked files cannot be read, and git-exclude what they write.
 
 `AGENTS.md` is the only entry file. Claude Code reads it natively from v2.1.277, but only while no
 `CLAUDE.md`, `CLAUDE.local.md` or `.claude/CLAUDE.md` sits in that directory or above it — such a

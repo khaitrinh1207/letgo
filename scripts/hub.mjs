@@ -1039,7 +1039,7 @@ function compare(slug) {
     }
     const workingTree = workingTreeFor(repoPath);
     const branch = spawnSync('git', ['-C', workingTree, 'rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8' });
-    const git = spawnSync('git', ['-C', workingTree, 'diff', '--name-only', repository.documentedRevision, 'HEAD', '--', ...(repository.scopedPaths ?? [])], { encoding: 'utf8' });
+    const git = spawnSync('git', ['-C', workingTree, 'diff', '--name-only', repository.documentedRevision, 'HEAD', '--', ...(repository.scopedPaths ?? [])], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
     // The subject of the comparison is reported, so a result read later cannot be mistaken for a
     // statement about a branch it never looked at.
     const inWorkspace = path.relative(workspace, workingTree);
