@@ -184,3 +184,14 @@ test('scaffold writes draft/ and .sdd/ into .agents/.gitignore', () => {
   assert.ok(lines.includes('draft/'));
   assert.ok(lines.includes('.sdd/'));
 });
+
+test('scaffold writes draft/ into .agents/.ignore so rg skips it without git, and keeps an existing .ignore', () => {
+  const workspace = mkdtempSync(path.join(tmpdir(), 'letgo-scaffold-'));
+  assert.equal(runScaffold(workspace).status, 0);
+  assert.ok(readFileSync(path.join(workspace, '.agents', '.ignore'), 'utf8').split('\n').includes('draft/'));
+  const kept = mkdtempSync(path.join(tmpdir(), 'letgo-scaffold-'));
+  mkdirSync(path.join(kept, '.agents'), { recursive: true });
+  writeFileSync(path.join(kept, '.agents', '.ignore'), 'custom/\n');
+  assert.equal(runScaffold(kept).status, 0);
+  assert.equal(readFileSync(path.join(kept, '.agents', '.ignore'), 'utf8'), 'custom/\n');
+});
