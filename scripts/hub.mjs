@@ -624,7 +624,8 @@ function markdownFiles(root) {
       const target = statSync(full, { throwIfNoEntry: false });
       if (!target) continue;
       if (target.isDirectory()) {
-        if (!isVendoredRepository(full)) walk(full);
+        // `draft/` is raw agent output, never hub context, so no consumer of this walk sees it.
+        if (entry.name !== 'draft' && !isVendoredRepository(full)) walk(full);
       } else if (entry.name.endsWith('.md')) found.push(full);
     }
   };

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -342,8 +342,29 @@ test('the hub is resolved through a repository symlink to its real location', ()
 test('lint does not report a markdown file under draft/ as an orphan', () => {
   const hub = fixture({ documents: { 'work/01-r/draft/HANDOFF.md': '# Handoff\n\nRaw agent notes.\n' } });
   buildGraph(hub);
+  // A _graph.json built before this change can still carry the draft node; lint must not report it.
+  const graphPath = path.join(hub, '_graph.json');
+  const graph = JSON.parse(readFileSync(graphPath, 'utf8'));
+  graph.nodes.push({ id: 'plans/sample-feature/work/01-r/draft/HANDOFF', type: 'plan-doc' });
+  writeFileSync(graphPath, JSON.stringify(graph));
   const result = run(hub, 'lint');
-  assert.doesNotMatch(result.stdout, /draft\/HANDOFF\.md/);
+  assert.match(result.stdout, /current-context\.md is an orphan/, 'control: the orphan scan ran');
+  assert.doesNotMatch(result.stdout, /draft\/HANDOFF/);
+  rmSync(hub, { recursive: true, force: true });
+});
+
+test('a draft markdown file newer than _graph.json does not make the graph look stale', () => {
+  const hub = fixture();
+  buildGraph(hub);
+  writeFileSync(path.join(hub, 'plans', 'sample-feature', 'index.md'), '# Sample feature\n\nEdited.\n');
+  assert.match(run(hub, 'lint').stdout, /_graph\.json is older than the newest document/, 'control: a tracked edit is stale');
+  buildGraph(hub);
+  const draft = path.join(hub, 'plans', 'sample-feature', 'work', '01-r', 'draft', 'notes.md');
+  mkdirSync(path.dirname(draft), { recursive: true });
+  const later = new Date(Date.now() + 60_000);
+  writeFileSync(draft, '# Notes\n');
+  utimesSync(draft, later, later);
+  assert.doesNotMatch(run(hub, 'lint').stdout, /_graph\.json is older/);
   rmSync(hub, { recursive: true, force: true });
 });
 
