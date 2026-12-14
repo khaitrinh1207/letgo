@@ -11,7 +11,8 @@ const templatesDir = path.resolve(scriptDir, '..', 'templates');
 const VALUE_OPTIONS = ['--workspace', '--hub', '--project', '--repos', '--ownership'];
 const USAGE = `Usage: node scaffold.mjs --workspace <root> [--hub <root>/.agents] [--project <name>] [--repos a,b[:team|:personal]] [--ownership team|personal]
 
-Writes AGENTS.md at the workspace root and the .agents hub; never overwrites an existing file.
+Writes AGENTS.md at the workspace root and the .agents hub; refreshes only files it generated
+(repository overlays, ownership in _config/project.json) and never overwrites any other file.
   --workspace  workspace root (default: current directory)
   --hub        hub directory (default: <workspace>/.agents)
   --project    project name (default: workspace folder name)
@@ -258,9 +259,8 @@ function applyRepositoryOwnership(repository) {
   }
 }
 
-// A team repository keeps its own instruction files; a personal one gets a missing AGENTS.md from
-// planOwnership. Either way AGENTS.md is the only entry file: every runtime in use reads it, Claude
-// Code natively since v2.1.277, and a CLAUDE.md written beside it would make Claude Code skip it.
+// A team repository keeps its own instruction files; a personal one gets a missing AGENTS.md and a
+// CLAUDE.md holding `@AGENTS.md` from planOwnership, so AGENTS.md stays the only file with rules.
 for (const repository of repositories) {
   const repo = repository.id;
   created += writeIfMissing(hub, `context/${repo}/README.md`, render('context-repo.md.tmpl', { REPO_NAME: repo }));

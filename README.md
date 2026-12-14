@@ -100,7 +100,8 @@ Each repository is `team` (default) or `personal`: pass `--repos api:team,web:pe
 `--ownership <type>`. A team repository's tracked instruction files are never edited; the hub
 writes git-excluded overlays (`CLAUDE.local.md`, `AGENTS.override.md`, …) that carry the hub rules
 (embedded, because Claude Code skips imports resolving outside the project in headless runs),
-which win on conflict. A personal repository gets its own `AGENTS.md`. Change a type later with
+which win on conflict. A personal repository gets its own `AGENTS.md` and a `CLAUDE.md` holding `@AGENTS.md`, each
+only when missing. Change a type later with
 `node .agents/_tools/hub.mjs ownership <repo> team|personal` (dry run; `--apply` writes), or ask
 the agent with `/letgo team` or `/letgo personal`. `sync-agents.mjs` and `sync-skill-bridges.mjs`
 are not yet ownership-aware in team repositories. To check the wiring with the real agents, run
