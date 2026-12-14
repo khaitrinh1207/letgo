@@ -168,6 +168,7 @@ const installedTools = [
   ['compaction.mjs', '_tools/compaction.mjs'],
   ['history.mjs', '_tools/history.mjs'],
   ['search.mjs', '_tools/search.mjs'],
+  ['ownership.mjs', '_tools/ownership.mjs'],
   ['scaffold.mjs', '_tools/scaffold.mjs'],
   ['sync-agents.mjs', '_tools/sync-agents.mjs'],
   ['sync-skill-bridges.mjs', '_tools/sync-skill-bridges.mjs'],

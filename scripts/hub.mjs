@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { compact, DRAFT_AGE_DAYS, draftIgnoreProblem, isDraftPath, pruneDrafts, storageFindings } from './compaction.mjs';
 import { checkpoint, history, historyFindings, show } from './history.mjs';
 import { evaluate, search } from './search.mjs';
+import { legacyNudges, ownershipProblems, repositoryOwnership } from './ownership.mjs';
 
 const args = process.argv.slice(2);
 const option = (name) => {
@@ -355,11 +356,11 @@ const UNMANAGED_INSTRUCTION_FILES = [...CLAUDE_INSTRUCTION_FILES, 'AGENTS.md'];
 function instructionRoots() {
   const projectPath = path.join(hub, '_config', 'project.json');
   const workspace = path.dirname(hub);
-  const roots = [{ label: 'workspace', path: workspace, unmanaged: [] }];
+  const roots = [{ label: 'workspace', path: workspace, unmanaged: [], ownership: undefined }];
   if (!existsSync(projectPath)) return roots;
   for (const repository of JSON.parse(readFileSync(projectPath, 'utf8')).repositories ?? []) {
     const repoRoot = path.resolve(workspace, repository.path);
-    if (existsSync(repoRoot)) roots.push({ label: repository.path, path: repoRoot, unmanaged: wellFormedUnmanaged(repository) ? repository.unmanagedInstructionFiles ?? [] : [] });
+    if (existsSync(repoRoot)) roots.push({ label: repository.path, path: repoRoot, unmanaged: wellFormedUnmanaged(repository) ? repository.unmanagedInstructionFiles ?? [] : [], ownership: repositoryOwnership(repository) });
   }
   return roots;
 }
@@ -556,7 +557,8 @@ function unbridgedSkills() {
 }
 
 function doctor() {
-  const errors = [...malformedEnvironmentDeclaration(), ...malformedUnmanagedDeclarations(), ...unreachableRuntimes(), ...driftedTools(), ...strayTopLevelEntries(), ...unignoredHubEnv(), ...unignoredDrafts(), ...unbridgedSkills()];
+  for (const nudge of legacyNudges(projectConfig())) console.warn(`warning: ${nudge}`);
+  const errors = [...malformedEnvironmentDeclaration(), ...ownershipProblems(projectConfig()), ...malformedUnmanagedDeclarations(), ...unreachableRuntimes(), ...driftedTools(), ...strayTopLevelEntries(), ...unignoredHubEnv(), ...unignoredDrafts(), ...unbridgedSkills()];
   const slugs = featureSlugs();
   // A freshly scaffolded hub has no features yet. That is a valid hub, not a failure — failing here
   // would make the first command the scaffold tells a new user to run look like a broken install.

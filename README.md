@@ -23,7 +23,7 @@ It establishes conventions. It never implements features and never runs agent lo
 ├── plans/_tools/      lint-plans.mjs, a shim that forwards to hub.mjs doctor
 ├── plans/_snapshots/  manifests of snapshots whose payload is stored outside the hub
 ├── _tools/            portable CLI: hub.mjs (with history.mjs, search.mjs and
-│                      compaction.mjs), graph.mjs, scaffold.mjs, sync-agents.mjs,
+│                      compaction.mjs, ownership.mjs), graph.mjs, scaffold.mjs, sync-agents.mjs,
 │                      sync-skill-bridges.mjs, and .checksums.json guarding them
 └── _config/           repositories, environments, adapters, skill-bridge targets
 ```
