@@ -26,6 +26,12 @@ function git(hub, gitArgs) {
   return result.stdout.trim();
 }
 
+export const DRAFT_AGE_DAYS = 30;
+
+// True when any `/`-separated segment of a hub-relative path is `draft`. graph.mjs and search.mjs
+// are standalone and skip a directory named `draft` by name instead of importing this.
+export const isDraftPath = (relative) => relative.split('/').includes('draft');
+
 // Raw agent output lives in `draft/` folders that git must never see. Null when the hub has no git
 // repository or the probe path is ignored; otherwise the line doctor reports.
 export function draftIgnoreProblem(hub) {

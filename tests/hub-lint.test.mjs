@@ -338,3 +338,27 @@ test('the hub is resolved through a repository symlink to its real location', ()
   assert.doesNotMatch(viaRepository.stdout, /source-api/, 'the repository symlink must not be mistaken for the hub root');
   rmSync(workspace, { recursive: true, force: true });
 });
+
+test('lint does not report a markdown file under draft/ as an orphan', () => {
+  const hub = fixture({ documents: { 'work/01-r/draft/HANDOFF.md': '# Handoff\n\nRaw agent notes.\n' } });
+  buildGraph(hub);
+  const result = run(hub, 'lint');
+  assert.doesNotMatch(result.stdout, /draft\/HANDOFF\.md/);
+  rmSync(hub, { recursive: true, force: true });
+});
+
+test('lint flags tracked markdown citing a draft/ path, but not a placeholder or a draft file itself', () => {
+  const hub = fixture({
+    documents: {
+      'current-context.md': '# Current context\n\nScreenshot: work/01-r/draft/shot.png\n',
+      'requirement.md': '# Requirement\n\nWrite scratch output to draft/<file> first.\n',
+      'work/01-r/draft/notes.md': '# Notes\n\nSee work/01-r/draft/other.png\n',
+    },
+  });
+  buildGraph(hub);
+  const output = run(hub, 'lint').stdout;
+  assert.match(output, /METADATA.*current-context\.md.*cites draft\/ evidence that expires after 30 days.*evidence\//);
+  assert.doesNotMatch(output, /requirement\.md.*cites draft/);
+  assert.doesNotMatch(output, /notes\.md.*cites draft/);
+  rmSync(hub, { recursive: true, force: true });
+});

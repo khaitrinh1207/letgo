@@ -117,3 +117,11 @@ test('--eval scores a fixture by answer content, not by file name', () => {
   assert.match(result.stdout, /H3 rank >10 — "zzqqxx"/);
   assert.match(run(hub, 'search', '--eval', '--raw').stdout, /raw question text/);
 });
+
+test('search never returns draft/ content', () => {
+  const hub = hubFixture();
+  write(hub, 'plans/report-by-category/work/01-r/draft/notes.md', '# Notes\n\nzzdrafttoken appears only here.\n');
+  const result = run(hub, 'search', 'zzdrafttoken', '--all', '--json');
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).hits.length, 0);
+});

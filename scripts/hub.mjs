@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { compact, draftIgnoreProblem, storageFindings } from './compaction.mjs';
+import { compact, DRAFT_AGE_DAYS, draftIgnoreProblem, isDraftPath, storageFindings } from './compaction.mjs';
 import { checkpoint, history, historyFindings, show } from './history.mjs';
 import { evaluate, search } from './search.mjs';
 
@@ -189,7 +189,7 @@ function routeInventory({ slug, intent, files }) {
   const documents = routed.filter((relative) => existsSync(path.join(hub, relative))).map(describe);
   const outOfRoute = markdownFiles(path.join(plansDir, slug))
     .map(hubRelative)
-    .filter((relative) => !routed.includes(relative) && !relative.includes('/archive/') && !relative.includes('/.sdd/'))
+    .filter((relative) => !routed.includes(relative) && !relative.includes('/archive/') && !relative.includes('/.sdd/') && !isDraftPath(relative))
     .sort()
     .map(describe);
   return { feature: slug, intent, documents, totalTokens: documents.reduce((sum, document) => sum + document.tokens, 0), outOfRoute };
@@ -694,15 +694,21 @@ function instructionBudgetFindings() {
 // A /tmp file or an agent scratch directory is gone once its session ends, so a claim citing it
 // has lost its evidence. Placeholders such as `/tmp/<file>` in instructions are not citations.
 const ephemeralEvidence = /(?:\/private)?\/tmp\/[\w.-]+(?:\/[\w.-]+)*\.(?:json|jsonl|log|txt|md|csv|html|png|sql|xlsx)\b|\.superpowers\/[\w./-]+/g;
+// A draft/ file is git-ignored and pruned after DRAFT_AGE_DAYS. `draft/<file>` in instructions has
+// no word characters after the slash, so it is not a citation.
+const draftCitation = /(?:^|[\s(`'"])[\w./-]*\/draft\/[\w./-]+/g;
 
 function ephemeralEvidenceFindings() {
   const findings = [];
   for (const area of ['plans', 'context', 'environments', 'memories']) {
     for (const file of markdownFiles(path.join(hub, area))) {
       const relative = hubRelative(file);
-      if (retiredDocument(relative) || relative.includes('/.sdd/')) continue;
-      const count = readFileSync(file, 'utf8').match(ephemeralEvidence)?.length ?? 0;
+      if (retiredDocument(relative) || relative.includes('/.sdd/') || isDraftPath(relative)) continue;
+      const content = readFileSync(file, 'utf8');
+      const count = content.match(ephemeralEvidence)?.length ?? 0;
       if (count) findings.push({ severity: 'metadata', message: `${relative}: ${count} citation(s) of /tmp or .superpowers evidence that no longer exists — copy the evidence into verification/, or cite a hub commit read back with hub.mjs show` });
+      const drafts = content.match(draftCitation)?.length ?? 0;
+      if (drafts) findings.push({ severity: 'metadata', message: `${relative}: ${drafts} citation(s); it cites draft/ evidence that expires after ${DRAFT_AGE_DAYS} days — promote the file into evidence/ and cite that` });
     }
   }
   return findings;
@@ -847,7 +853,7 @@ function lint() {
     }
     // `verification/raw-index.md` is reached by its conventional path, which `compact` writes.
     for (const [id, degree] of degrees) {
-      if (degree > 0 || routed.has(id) || id.startsWith('skills/') || retiredDocument(id) || id.endsWith('/verification/raw-index')) continue;
+      if (degree > 0 || routed.has(id) || id.startsWith('skills/') || isDraftPath(id) || retiredDocument(id) || id.endsWith('/verification/raw-index')) continue;
       findings.push({ severity: 'maintenance', message: `${id}.md is an orphan: no route reaches it and no document links to it` });
     }
   }

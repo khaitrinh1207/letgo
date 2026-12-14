@@ -16,7 +16,7 @@ const SECTIONS_PER_FILE = 2;
 const DOCUMENT_WEIGHTS = { pathwords: 0.5, title: 2, body: 1, aliases: 0.5 };
 const SECTION_WEIGHTS = { headings: 3, body: 1, aliases: 0.5 };
 
-const SKIPPED_DIRECTORIES = new Set(['.git', 'node_modules', '_tools', '.sdd', '__pycache__', '_snapshots', '_templates']);
+const SKIPPED_DIRECTORIES = new Set(['.git', 'node_modules', '_tools', '.sdd', 'draft', '__pycache__', '_snapshots', '_templates']);
 const STOPWORDS = new Set([
   'a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'did', 'do', 'does', 'for', 'from', 'how', 'in', 'is', 'it', 'of', 'on', 'or', 'that', 'the', 'this', 'to', 'was', 'what', 'when', 'which', 'why', 'with',
   // Vietnamese function words, folded: rare in an English hub, so BM25 would weigh them heavily.
