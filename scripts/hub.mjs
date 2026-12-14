@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { compact, DRAFT_AGE_DAYS, draftIgnoreProblem, isDraftPath, pruneDrafts, storageFindings } from './compaction.mjs';
 import { checkpoint, history, historyFindings, show } from './history.mjs';
 import { evaluate, search } from './search.mjs';
-import { legacyNudges, ownershipProblems, repositoryOwnership } from './ownership.mjs';
+import { applyOwnership, legacyNudges, OWNERSHIP_TYPES, ownershipProblems, planOwnership, repositoryOwnership } from './ownership.mjs';
 
 const args = process.argv.slice(2);
 const option = (name) => {
@@ -17,7 +17,7 @@ const option = (name) => {
   return index >= 0 ? args[index + 1] : undefined;
 };
 // Only these flags consume the next argument; a boolean flag before a query must not swallow it.
-const VALUE_OPTIONS = new Set(['--hub', '--intent', '--manifest', '--cache', '--message', '--limit', '--page', '--out', '--feature', '--eval']);
+const VALUE_OPTIONS = new Set(['--hub', '--intent', '--manifest', '--cache', '--message', '--limit', '--page', '--out', '--feature', '--eval', '--overlay']);
 const positional = args.filter((entry, index) => !entry.startsWith('--') && (index === 0 || !VALUE_OPTIONS.has(args[index - 1])));
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -70,6 +70,14 @@ const usage = `Usage: hub.mjs [--hub PATH] <command>
                           List draft requests (folders or loose files) untouched longer than
                           the limit (default budgets.draftDays, 30) with their size; --apply
                           deletes exactly those.
+  ownership <repo> team|personal [--overlay PATH] [--apply]
+                          List the instruction wiring a repository (id or path) needs, one
+                          "<kind> <path> — <reason>" line each; --apply performs it and records
+                          the type in _config/project.json. team: generated, git-excluded
+                          overlays (CLAUDE.local.md, AGENTS.override.md, GEMINI.md, OpenCode
+                          config) carry the hub rules from PATH (default context/<id>/overlay.md);
+                          tracked files are never written. personal: AGENTS.md and CLAUDE.md
+                          when missing; generated overlays are removed.
 
 Hub selection is fail-closed: --hub, else the hub this tool was installed into, else the
 nearest .agents above the working directory. It never guesses when none of those resolve.`;
@@ -1017,6 +1025,18 @@ function workingTreeFor(repoPath) {
   return configured && here && configured === here ? process.cwd() : repoPath;
 }
 
+function ownership(repoId, type) {
+  if (!repoId || !OWNERSHIP_TYPES.includes(type)) throw new Error('Usage: hub.mjs ownership <repo> team|personal [--overlay PATH] [--apply]');
+  const actions = planOwnership(hub, repoId, type, { overlay: option('--overlay') });
+  for (const action of actions) console.log(`${action.kind} ${action.path} — ${action.reason}`);
+  if (!args.includes('--apply')) {
+    console.log(actions.some((action) => action.kind !== 'skip') ? '\nDRY RUN: nothing changed; re-run with --apply to perform these actions.' : 'Nothing to do.');
+    return;
+  }
+  applyOwnership(hub, repoId, type, actions);
+  console.log(`\nAPPLIED: ${actions.filter((action) => action.kind !== 'skip').length} action(s)`);
+}
+
 function compare(slug) {
   const feature = readFeature(slug);
   const configPath = path.join(hub, '_config', 'project.json');
@@ -1062,6 +1082,7 @@ try {
   else if (command === 'history') history(hub, positional[1], { limit: option('--limit'), deletedOnly: args.includes('--deleted') });
   else if (command === 'show') show(hub, positional[1], positional[2], { page: Number(option('--page') ?? 1), diff: args.includes('--diff'), out: option('--out') });
   else if (command === 'compact') compact(hub, positional[1], { apply: args.includes('--apply') });
+  else if (command === 'ownership') ownership(positional[1], positional[2]);
   else if (command === 'drafts' && positional[1] === 'prune') {
     const older = option('--older-than');
     if (older !== undefined && !/^[1-9]\d*$/.test(older)) throw new Error('Usage: hub.mjs drafts prune [--older-than <days>] [--apply] — <days> is a positive whole number');
