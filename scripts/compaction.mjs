@@ -182,9 +182,9 @@ export function budgets(hub) {
   };
 }
 
-// Tracked files per git; empty without a git repository. `skills/` holds tooling fixtures, not agent output.
-function trackedFiles(hub, scope) {
-  const listed = spawnSync('git', ['-C', hub, ...GIT_OPTIONS, 'ls-files', '-z', '--', scope || '.'], { encoding: 'utf8', maxBuffer: 256 * MEGABYTE });
+// Tracked files per git; empty without a git repository.
+function trackedFiles(hub, scopes) {
+  const listed = spawnSync('git', ['-C', hub, ...GIT_OPTIONS, 'ls-files', '-z', '--', ...scopes], { encoding: 'utf8', maxBuffer: 256 * MEGABYTE });
   if (listed.status !== 0) return [];
   return listed.stdout.split('\0').filter(Boolean).flatMap((relativeToHub) => {
     const file = path.join(hub, relativeToHub);
@@ -192,11 +192,20 @@ function trackedFiles(hub, scope) {
   });
 }
 
+// Where agent output can land: plans/ and the folders the hub declares in topLevelExtensions. Config,
+// package manifests and docs elsewhere are source, not raw output.
+function contentScopes(hub) {
+  const config = path.join(hub, '_config', 'project.json');
+  const declared = existsSync(config) ? JSON.parse(readFileSync(config, 'utf8')).topLevelExtensions ?? [] : [];
+  return ['plans', ...declared.filter((name) => typeof name === 'string' && name)];
+}
+
+const isRawOutput = ({ relative }) => RAW_DATA_EXTENSIONS.has(path.extname(relative).toLowerCase())
+  && !relative.split('/').includes('evidence') && relative.split('/')[0] !== 'skills';
+
 // A tracked file inside draft/ still counts: git keeps what it already tracks after the folder is ignored.
 export function trackedRawFiles(hub, slug) {
-  return trackedFiles(hub, slug ? `plans/${slug}` : '')
-    .filter(({ relative }) => RAW_DATA_EXTENSIONS.has(path.extname(relative).toLowerCase()))
-    .filter(({ relative }) => !relative.split('/').includes('evidence') && relative.split('/')[0] !== 'skills');
+  return trackedFiles(hub, slug ? [`plans/${slug}`] : contentScopes(hub)).filter(isRawOutput);
 }
 
 // A draft is aged by its newest file, because creating a directory stamps it with the current time.
@@ -243,9 +252,9 @@ function evidenceFindings(hub, limits) {
   return messages;
 }
 
-function workRunFindings(hub, limits) {
+function workRunFindings(files, limits) {
   const runs = new Map();
-  for (const { relative, bytes } of trackedFiles(hub, 'plans')) {
+  for (const { relative, bytes } of files) {
     const match = relative.match(/^(plans\/[^/]+\/work\/[^/]+)\//);
     if (match && !isDraftPath(relative)) runs.set(match[1], (runs.get(match[1]) ?? 0) + bytes);
   }
@@ -258,7 +267,8 @@ export function storageFindings(hub, slugs) {
   const findings = [];
   const maintenance = (message) => findings.push({ severity: 'maintenance', message });
   const limits = budgets(hub);
-  const tracked = trackedRawFiles(hub);
+  const files = trackedFiles(hub, contentScopes(hub));
+  const tracked = files.filter(isRawOutput);
   const inFeature = new Set();
   for (const slug of slugs) {
     const own = tracked.filter(({ relative }) => relative.startsWith(`plans/${slug}/`));
@@ -273,7 +283,7 @@ export function storageFindings(hub, slugs) {
     maintenance(`${draft.relative}: draft untouched for ${draft.days} days (${megabytes(draft.bytes)} MB) — hub.mjs drafts prune lists what expired, --apply deletes it`);
   }
   for (const message of evidenceFindings(hub, limits)) maintenance(message);
-  for (const message of workRunFindings(hub, limits)) maintenance(message);
+  for (const message of workRunFindings(files, limits)) maintenance(message);
   for (const scratch of staleScratchDirectories(hub)) {
     maintenance(`${scratch.relative}: run scratch untouched for ${scratch.days} days — move its task reports and rulings next to plan.md, then delete .sdd/`);
   }

@@ -167,11 +167,13 @@ test('lint reports tracked raw files outside any feature', () => {
   write(hub, '_config/project.json', JSON.stringify({ workspace: 'sample', topLevelExtensions: ['reports'] }));
   write(hub, 'reports/proof/a.png', 'png');
   write(hub, 'plans/_topic/backup/b.json', '{}');
+  write(hub, 'package.json', '{}');
   commitAll(hub);
   const lines = lintOutput(hub).split('\n').filter((line) => line.includes('tracked by git'));
   assert.equal(lines.length, 1, lines.join('\n'));
   assert.match(lines[0], /reports\/proof\/a\.png/);
   assert.match(lines[0], /plans\/_topic\/backup\/b\.json/);
+  assert.doesNotMatch(lines[0], /project\.json|package\.json/, 'config and manifests are source, not raw output');
 });
 
 test('lint reports a work run over its size', () => {
@@ -194,4 +196,30 @@ test('a hub sets its own storage budget in _config/project.json', () => {
   write(hub, 'plans/sample-feature/verification/big.bin', Buffer.alloc(21 * 1024 * 1024));
   buildGraph(hub);
   assert.doesNotMatch(run(hub, 'lint').stdout, /hub holds \d+ MB/);
+});
+
+test('lint reports an evidence folder over 5 MB although each file is under its cap', () => {
+  const hub = hubFixture();
+  for (let index = 0; index < 11; index += 1) write(hub, `plans/sample-feature/work/01-r/evidence/shot-${index}.png`, Buffer.alloc(500 * 1024));
+  const output = lintOutput(hub);
+  assert.match(output, /work\/01-r\/evidence: \d+ MB of evidence, over 5 MB/);
+  assert.doesNotMatch(output, /over 512 KB/);
+});
+
+test('budgets.draftDays and budgets.workRunMegabytes override their defaults', () => {
+  const hub = hubFixture();
+  write(hub, '_config/project.json', JSON.stringify({ workspace: 'sample', budgets: { draftDays: 5, workRunMegabytes: 2 } }));
+  write(hub, 'plans/sample-feature/work/01-r/draft/a.png', 'png', { ageDays: 6 });
+  write(hub, 'plans/sample-feature/work/01-r/data/big.dat', Buffer.alloc(3 * 1024 * 1024));
+  commitAll(hub);
+  const output = lintOutput(hub);
+  assert.match(output, /untouched for 6 days/);
+  assert.match(output, /work\/01-r: 3 MB tracked, over 2 MB/);
+});
+
+test('a draft is aged by its newest file', () => {
+  const hub = hubFixture();
+  write(hub, 'plans/sample-feature/work/01-r/draft/old.png', 'png', { ageDays: 40 });
+  write(hub, 'plans/sample-feature/work/01-r/draft/new.png', 'png');
+  assert.doesNotMatch(lintOutput(hub), /draft untouched/);
 });
