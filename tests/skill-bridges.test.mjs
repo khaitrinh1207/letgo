@@ -187,6 +187,27 @@ test('a team repository keeps a tracked skill path, reports it, and excludes the
   rmSync(root, { recursive: true, force: true });
 });
 
+test('a declared team repository whose tracked files cannot be read gets no bridge', () => {
+  const { root, hub, repo } = teamWorkspace({ targets: ['claude', 'codex'] });
+  writeFileSync(path.join(repo, '.git', 'index'), 'not an index');
+  const result = run(hub, '--write');
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /could not be checked against git .*; skipped/);
+  assert.equal(lstatSync(path.join(repo, '.codex'), { throwIfNoEntry: false }), undefined);
+  assert.equal(readFileSync(path.join(repo, '.claude', 'skills', 'sample-skill', 'SKILL.md'), 'utf8'), 'project skill\n');
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('a bridge that already exists in a team repository is added to the exclude file on --write', () => {
+  const { root, hub, repo } = teamWorkspace({ targets: ['codex'] });
+  assert.equal(run(hub, '--write').status, 0);
+  writeFileSync(path.join(repo, '.git', 'info', 'exclude'), '');
+  assert.match(gitIn(repo, 'status', '--porcelain').stdout, /\?\? \.codex/);
+  assert.equal(run(hub, '--write').status, 0);
+  assert.equal(gitIn(repo, 'status', '--porcelain').stdout, '');
+  rmSync(root, { recursive: true, force: true });
+});
+
 test('a team repository never replaces a tracked copy directory, while a personal one keeps today behaviour', () => {
   const team = teamWorkspace({ targets: ['antigravity'] });
   mkdirSync(path.join(team.repo, '.agent', 'skills', 'sample-skill'), { recursive: true });

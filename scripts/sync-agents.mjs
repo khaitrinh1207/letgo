@@ -391,8 +391,10 @@ function guardFor(root) {
 function guarded(root, file, build) {
   const guard = guardFor(root);
   if (!guard) return build();
-  if (guard.touchesTracked(file)) return { status: 'skipped', detail: `${path.relative(hubRoot, file)} is tracked by the project; skipped` };
+  const reason = guard.skipReason(file, path.relative(hubRoot, file));
+  if (reason) return { status: 'skipped', detail: reason };
   const plan = build();
+  if (plan.status === 'noop') return { ...plan, apply: () => guard.exclude(file) };
   if (plan.status !== 'planned' && plan.status !== 'written') return plan;
   const apply = plan.apply;
   return { ...plan, detail: `${plan.detail}\n    (also added to the repository's git exclude file)`, apply: () => { apply(); guard.exclude(file); } };

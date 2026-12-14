@@ -146,7 +146,8 @@ for (const root of roots) {
   const guard = teamRepositoryGuard(hub, root.path);
   // INVARIANT: in a team repository a path git tracks is never written or removed; what is written is git-excluded.
   const inspecting = (inspect) => (entry) => {
-    if (guard?.touchesTracked(entry.target)) return { state: 'skip', ...entry };
+    const reason = guard?.skipReason(entry.target, path.relative(workspace, entry.target));
+    if (reason) return { state: 'skip', reason, ...entry };
     return { ...inspect(entry), guard };
   };
   const inspectLink = inspecting(inspectSymlink);
@@ -159,7 +160,10 @@ for (const root of roots) {
         operations.push(inspectCopyTarget({ root: root.label, runtime: runtime.label, skill, target: path.join(skillsDirectory, skill), source: path.join(canonical, skill) }));
       }
       operations.push(...inspectStaleCopies({ root: root.label, runtime: runtime.label, skillsDirectory, activeSkills: skills })
-        .map((operation) => (guard?.touchesTracked(operation.target) ? { ...operation, state: 'skip' } : { ...operation, guard })));
+        .map((operation) => {
+          const reason = guard?.skipReason(operation.target, path.relative(workspace, operation.target));
+          return reason ? { ...operation, state: 'skip', reason } : { ...operation, guard };
+        }));
       continue;
     }
     if (runtime.bridgesWholeDirectory) {
@@ -175,12 +179,12 @@ for (const root of roots) {
 const labels = { create: 'plan', repair: 'repair', update: 'update', prune: 'prune', noop: 'noop' };
 for (const operation of operations) {
   if (operation.state === 'skip') {
-    console.log(`[skip] ${path.relative(workspace, operation.target)} is tracked by the project; skipped`);
+    console.log(`[skip] ${operation.reason}`);
     continue;
   }
   console.log(`[${labels[operation.state]}] ${operation.root} ${operation.runtime} ${operation.skill}`);
+  if (shouldWrite && operation.guard && operation.state !== 'prune') operation.guard.exclude(operation.target);
   if (!shouldWrite || operation.state === 'noop') continue;
-  if (operation.guard && operation.state !== 'prune') operation.guard.exclude(operation.target);
   if (operation.mode === 'copy') {
     if (operation.state === 'prune') {
       rmSync(operation.target, { recursive: true, force: true });

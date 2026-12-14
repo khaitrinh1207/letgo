@@ -488,7 +488,7 @@ test('a changed overlay source replaces the previous opencode entry', () => {
   mkdirSync(path.join(hub, 'context', 'shared'), { recursive: true });
   writeFileSync(path.join(hub, 'context', 'shared', 'rules.md'), '# Shared\n');
   apply(hub, 'team', { overlay: 'context/shared/rules.md' });
-  assert.deepEqual(JSON.parse(read(repo, '.opencode/opencode.json')).instructions, ['docs/style.md', path.join(path.dirname(hub), 'AGENTS.md'), path.join(hub, 'context', 'shared', 'rules.md')]);
+  assert.deepEqual(JSON.parse(read(repo, '.opencode/opencode.json')).instructions, ['docs/style.md', path.join(hub, 'context', 'shared', 'rules.md'), path.join(path.dirname(hub), 'AGENTS.md')]);
 });
 
 test('personal to team keeps the AGENTS.md the hub created and adds the overlays', () => {
@@ -730,6 +730,66 @@ test('the Codex size check counts the generated AGENTS.override.md with the work
   const over = ownershipWorkspace({ workspaceRules: rules, agents: { codexProjectDocMaxBytes: size - 1 } });
   apply(over.hub, 'team');
   assert.match(read(over.repo, 'AGENTS.override.md'), /is too large to embed/);
+});
+
+// C1: a repository whose `git ls-files` output passes 1 MiB is still planned and guarded.
+function addManyTrackedPaths(repo, count = 6000) {
+  const blob = spawnSync('git', ['-C', repo, 'hash-object', '-w', '--stdin'], { encoding: 'utf8', input: 'x\n' }).stdout.trim();
+  const entries = Array.from({ length: count }, (_, index) => `100644 ${blob}\tbulk/d${index}/${'n'.repeat(200)}.txt\n`).join('');
+  const result = spawnSync('git', ['-C', repo, 'update-index', '--add', '--index-info'], { encoding: 'utf8', input: entries });
+  assert.equal(result.status, 0, result.stderr);
+  git(repo, 'commit', '-q', '-m', 'bulk');
+  assert.ok(spawnSync('git', ['-C', repo, 'ls-files', '-z'], { maxBuffer: 1 << 30 }).stdout.length > 1024 * 1024, 'the listing is over 1 MiB');
+}
+
+test('ownership plans a repository whose tracked-file listing is over 1 MiB, and still skips a tracked overlay', () => {
+  const { hub, repo } = ownershipWorkspace({ tracked: { 'AGENTS.md': PROJECT_RULES, 'GEMINI.md': '# Project gemini\n' } });
+  addManyTrackedPaths(repo);
+  const actions = planOwnership(hub, 'api', 'team');
+  assert.ok(actions.some((action) => action.kind === 'skip' && action.path.endsWith('GEMINI.md')));
+  apply(hub, 'team');
+  assert.equal(read(repo, 'GEMINI.md'), '# Project gemini\n');
+});
+
+test('the nested project-doc check still sees every directory of a repository with a huge listing', () => {
+  const { hub, repo } = teamWorkspace({ tracked: { 'AGENTS.md': PROJECT_RULES, 'zz/AGENTS.md': `# Doc\n${'x'.repeat(4000)}\n` }, agents: { codexProjectDocMaxBytes: 3000 } });
+  addManyTrackedPaths(repo);
+  apply(hub, 'team');
+  assert.match(doctor(hub).stderr, /zz\/AGENTS\.md[^\n]*project_doc_max_bytes/);
+});
+
+// I3: the Codex size warning names the parts and never blames a small AGENTS.md.
+test('team: workspace rules and overlay that alone exceed the Codex limit are one warning naming the parts', () => {
+  const { hub } = teamWorkspace({ workspaceRules: `# Workspace\n${'- a workspace rule\n'.repeat(150)}`, agents: { codexProjectDocMaxBytes: 2000 } });
+  apply(hub, 'team');
+  const result = doctor(hub);
+  assert.equal(result.status, 0, result.stderr);
+  const warnings = result.stderr.split('\n').filter((line) => line.includes('project_doc_max_bytes'));
+  assert.equal(warnings.length, 1, result.stderr);
+  assert.match(warnings[0], /AGENTS\.override\.md is \d+ bytes/);
+  assert.match(warnings[0], /workspace rules \d+/);
+  assert.match(warnings[0], /overlay \d+/);
+  assert.doesNotMatch(warnings[0], /api: AGENTS\.md is/);
+});
+
+test('team: a small AGENTS.md is not blamed when the workspace rules push the full override over the limit', () => {
+  const { hub, repo } = teamWorkspace({ workspaceRules: `# Workspace\n${'- a workspace rule\n'.repeat(60)}`, tracked: { 'AGENTS.md': `# Rules\n${'- a rule\n'.repeat(120)}` }, agents: { codexProjectDocMaxBytes: 2000 } });
+  apply(hub, 'team');
+  assert.match(read(repo, 'AGENTS.override.md'), /is too large to embed/);
+  const warnings = doctor(hub).stderr.split('\n').filter((line) => line.includes('project_doc_max_bytes'));
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /AGENTS\.md \d+/);
+  assert.doesNotMatch(warnings[0], /api: AGENTS\.md is/);
+});
+
+test('switching to personal removes every managed opencode entry even when one is already gone, and keeps the operator\'s own', () => {
+  const { hub, repo } = ownershipWorkspace({ untracked: { '.opencode/opencode.json': JSON.stringify({ instructions: ['docs/own.md'] }) } });
+  apply(hub, 'team');
+  const config = JSON.parse(read(repo, '.opencode/opencode.json'));
+  config.instructions = config.instructions.filter((entry) => !entry.endsWith('overlay.md'));
+  writeFileSync(path.join(repo, '.opencode', 'opencode.json'), JSON.stringify(config));
+  apply(hub, 'personal');
+  assert.deepEqual(JSON.parse(read(repo, '.opencode/opencode.json')).instructions, ['docs/own.md']);
 });
 
 // A5: Codex reads one project doc per directory from the git root down, all inside one byte limit.

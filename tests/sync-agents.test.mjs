@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -189,6 +189,63 @@ test('a personal repository still has its tracked MCP file managed', () => {
   assert.equal(result.status, 0, result.stderr);
   assert.doesNotMatch(result.stdout, /tracked by the project/);
   assert.match(readFileSync(path.join(root, 'api', '.mcp.json'), 'utf8'), /probe/);
+  rmSync(root, { recursive: true, force: true });
+});
+
+const TRACKED_MCP = '{"mcpServers":{"own":{"type":"stdio","command":"x"}}}\n';
+
+test('a team repository whose tracked listing is over 1 MiB keeps its tracked MCP file', () => {
+  const { root, hub } = gitWorkspace();
+  const repo = path.join(root, 'api');
+  const blobId = spawnSync('git', ['-C', repo, 'hash-object', '-w', '--stdin'], { encoding: 'utf8', input: 'x\n' }).stdout.trim();
+  const entries = Array.from({ length: 6000 }, (_, index) => `100644 ${blobId}\tbulk/d${index}/${'n'.repeat(200)}.txt\n`).join('');
+  assert.equal(spawnSync('git', ['-C', repo, 'update-index', '--add', '--index-info'], { encoding: 'utf8', input: entries }).status, 0);
+  gitIn(repo, 'commit', '-q', '-m', 'bulk');
+  assert.ok(Buffer.byteLength(gitIn(repo, 'ls-files', '-z').stdout) > 1024 * 1024);
+  const result = run(root, hub, '--write', '--force');
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(path.join(repo, '.mcp.json'), 'utf8'), TRACKED_MCP);
+  assert.match(result.stdout, /api\/\.mcp\.json is tracked by the project; skipped/);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('a declared team repository whose tracked files cannot be read fails closed', () => {
+  const { root, hub } = gitWorkspace();
+  writeFileSync(path.join(root, 'api', '.git', 'index'), 'not an index');
+  const result = run(root, hub, '--write', '--force');
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(path.join(root, 'api', '.mcp.json'), 'utf8'), TRACKED_MCP);
+  assert.equal(existsSync(path.join(root, 'api', '.cursor', 'mcp.json')), false);
+  assert.match(result.stdout, /api\/\.mcp\.json could not be checked against git .*; skipped/);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('an unreadable project.json makes every non-workspace root fail closed', () => {
+  const { root, hub } = gitWorkspace();
+  writeFileSync(path.join(hub, '_config', 'project.json'), '{ not json');
+  const result = run(root, hub, '--write', '--force');
+  assert.equal(readFileSync(path.join(root, 'api', '.mcp.json'), 'utf8'), TRACKED_MCP);
+  assert.match(result.stdout, /could not be checked against git .*; skipped/);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('a declared path that reaches the repository through a symlink is still guarded', () => {
+  const { root, hub } = gitWorkspace();
+  symlinkSync('api', path.join(root, 'api-link'));
+  writeFileSync(path.join(hub, '_config', 'project.json'), JSON.stringify({ repositories: [{ id: 'api', path: 'api-link' }] }));
+  const result = run(root, hub, '--write', '--force');
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(path.join(root, 'api', '.mcp.json'), 'utf8'), TRACKED_MCP);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('an MCP file written earlier and already current is added to the team repository exclude file', () => {
+  const { root, hub } = gitWorkspace();
+  assert.equal(run(root, hub, '--write', '--force').status, 0);
+  writeFileSync(path.join(root, 'api', '.git', 'info', 'exclude'), '');
+  assert.match(gitIn(path.join(root, 'api'), 'status', '--porcelain').stdout, /\?\? \.cursor/);
+  assert.equal(run(root, hub, '--write').status, 0);
+  assert.equal(gitIn(path.join(root, 'api'), 'status', '--porcelain').stdout, '');
   rmSync(root, { recursive: true, force: true });
 });
 

@@ -3,7 +3,7 @@
 //   personal - the operator owns the repository's AGENTS.md, so the hub manages it directly.
 
 // CONTRACT: installed into a hub as `_tools/ownership.mjs`, so it imports node builtins only.
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
@@ -64,16 +64,20 @@ function findRepository(config, repoId) {
   return repository;
 }
 
+// A file listing of a large repository passes spawnSync's 1 MiB default, and a truncated listing proves nothing.
+const GIT_MAX_BUFFER = 512 * 1024 * 1024;
+const gitRun = (root, gitArgs) => spawnSync('git', ['-C', root, ...gitArgs], { encoding: 'utf8', maxBuffer: GIT_MAX_BUFFER });
+
 function git(root, gitArgs) {
-  const result = spawnSync('git', ['-C', root, ...gitArgs], { encoding: 'utf8' });
-  if (result.status !== 0) throw new Error(`${root} is not a readable git repository (git ${gitArgs.join(' ')}): ${result.stderr.trim()}`);
+  const result = gitRun(root, gitArgs);
+  if (result.status !== 0) throw new Error(`${root} is not a readable git repository (git ${gitArgs.join(' ')}): ${(result.stderr || result.error?.message || '').trim()}`);
   return result.stdout;
 }
 
 // A failed `ls-files` proves nothing is untracked, so planning stops. Under core.ignorecase
 // `Gemini.md` and `GEMINI.md` are one file, so the lookup folds case exactly when git does.
 function trackedLookup(root) {
-  const ignoreCase = spawnSync('git', ['-C', root, 'config', '--type=bool', '--get', 'core.ignorecase'], { encoding: 'utf8' }).stdout.trim() === 'true';
+  const ignoreCase = gitRun(root, ['config', '--type=bool', '--get', 'core.ignorecase']).stdout.trim() === 'true';
   const fold = (rel) => (ignoreCase ? rel.toLowerCase() : rel);
   const list = git(root, ['ls-files', '-z']).split('\0').filter(Boolean).map(fold);
   const tracked = new Set(list);
@@ -254,11 +258,8 @@ function planOpencode(context) {
   const workspaceFile = workspaceRulesFile(context) ? absoluteWorkspaceRules(context) : null;
   const current = config.instructions ?? [];
   const managed = [previous, absoluteWorkspaceRules(context)];
-  // Entries already in place keep their position; a missing one is appended, a stale one dropped.
-  const next = [
-    ...current.filter((entry) => !managed.includes(entry) || entry === wanted || entry === workspaceFile),
-    ...[wanted, workspaceFile].filter((entry) => entry && !current.includes(entry)),
-  ];
+  // The operator's own entries keep their order; letgo's come last, always as [overlay, workspace].
+  const next = [...current.filter((entry) => !managed.includes(entry) && entry !== wanted), wanted, ...(workspaceFile ? [workspaceFile] : [])];
   const write = next.length === current.length && next.every((entry, index) => entry === current[index]) ? [] : [{
     kind: 'write', path: display(context, file), file,
     content: `${JSON.stringify({ ...config, instructions: next }, null, 2)}\n`,
@@ -290,10 +291,11 @@ function planOverlayRemovals(context) {
   }
   if (blockedReason(context, OPENCODE_CONFIG, '')) return actions;
   const { file, config, invalid, exists } = readOpencodeConfig(context);
-  const wanted = absoluteOverlay(context, context.overlaySource);
-  if (invalid || !exists || !(config.instructions ?? []).includes(wanted)) return actions;
+  // The workspace AGENTS.md path is treated as letgo's own entry: an identical operator entry cannot be told apart.
+  const managed = [absoluteOverlay(context, context.overlaySource), absoluteOverlay(context, context.repository.overlay ?? `context/${context.repository.id}/overlay.md`), absoluteWorkspaceRules(context)];
+  if (invalid || !exists || !(config.instructions ?? []).some((entry) => managed.includes(entry))) return actions;
   const { instructions, ...rest } = config;
-  const remaining = instructions.filter((entry) => entry !== wanted && entry !== absoluteWorkspaceRules(context));
+  const remaining = instructions.filter((entry) => !managed.includes(entry));
   const kept = remaining.length ? { ...rest, instructions: remaining } : rest;
   // Without a header letgo cannot prove the file is its own, so it only takes its entry out.
   actions.push({ kind: 'remove', path: display(context, file), file, content: `${JSON.stringify(kept, null, 2)}\n`, reason: 'drop the hub overlay from the OpenCode instructions; the file stays' });
@@ -479,11 +481,8 @@ function teamFindings(hub, repository, actions) {
   const override = path.join(path.dirname(hub), repository.path, 'AGENTS.override.md');
   const written = actions.find((action) => action.kind === 'write' && action.file === override)?.content;
   const text = written ?? (existsSync(override) ? readFileSync(override, 'utf8') : '');
-  const tooLarge = isGenerated(text) ? TOO_LARGE_PATTERN.exec(text) : null;
-  if (tooLarge) {
-    const limit = readJson(path.join(hub, '_config', 'agents.json'), {}).codexProjectDocMaxBytes ?? CODEX_DEFAULT_MAX_BYTES;
-    warnings.push(`${repository.path}: AGENTS.md is ${tooLarge[1]} bytes, over Codex's project_doc_max_bytes (${limit}), so AGENTS.override.md only names it instead of embedding it — raise project_doc_max_bytes in the Codex config and codexProjectDocMaxBytes in _config/agents.json to embed it`);
-  }
+  const sizeWarning = codexOverrideWarning(hub, repository, text);
+  if (sizeWarning) warnings.push(sizeWarning);
   const embedded = [path.join(path.dirname(hub), 'AGENTS.md'), path.join(hub, repository.overlay ?? `context/${repository.id}/overlay.md`)];
   for (const file of embedded) {
     const line = importLikeLine(file);
@@ -494,6 +493,27 @@ function teamFindings(hub, repository, actions) {
     warnings.push(`${repository.path}: Codex reads ${chain.total} bytes of project docs along ${chain.names.join(' → ')}, over project_doc_max_bytes (${chain.limit}) — raise project_doc_max_bytes in the Codex config and codexProjectDocMaxBytes in _config/agents.json, or shorten the nested docs`);
   }
   return { errors, warnings };
+}
+
+const fileBytes = (file) => (existsSync(file) ? statSync(file).size : 0);
+const SIZE_HINT = 'raise project_doc_max_bytes in the Codex config and codexProjectDocMaxBytes in _config/agents.json';
+
+// The Codex size problem of the generated AGENTS.override.md, or null: the team AGENTS.md alone over the
+// limit, the generated file over it even without that AGENTS.md, or only its embedding pushing it over.
+function codexOverrideWarning(hub, repository, text) {
+  if (!isGenerated(text)) return null;
+  const limit = readJson(path.join(hub, '_config', 'agents.json'), {}).codexProjectDocMaxBytes ?? CODEX_DEFAULT_MAX_BYTES;
+  const named = TOO_LARGE_PATTERN.exec(text);
+  const size = Buffer.byteLength(text);
+  if (!named && size <= limit) return null;
+  if (named && Number(named[1]) > limit) {
+    return `${repository.path}: AGENTS.md is ${named[1]} bytes, over Codex's project_doc_max_bytes (${limit}), so AGENTS.override.md only names it instead of embedding it — ${SIZE_HINT} to embed it`;
+  }
+  const workspaceBytes = fileBytes(path.join(path.dirname(hub), 'AGENTS.md'));
+  const overlayBytes = fileBytes(path.join(hub, repository.overlay ?? `context/${repository.id}/overlay.md`));
+  const parts = `workspace rules ${workspaceBytes}, overlay ${overlayBytes}${named ? `, AGENTS.md ${named[1]}` : ''}`;
+  if (size > limit) return `${repository.path}: AGENTS.override.md is ${size} bytes (${parts}), over Codex's project_doc_max_bytes (${limit}) — shorten the workspace rules or the overlay, or ${SIZE_HINT}`;
+  return `${repository.path}: AGENTS.override.md only names AGENTS.md because embedding it would pass Codex's project_doc_max_bytes (${limit}) (${parts}) — ${SIZE_HINT} to embed it`;
 }
 
 // First line (1-based) outside a code fence that starts with `@`, or 0.
@@ -515,7 +535,10 @@ const NESTED_DOC_SKIPPED = new Set(['node_modules', '.git']);
 // Codex loads one doc per directory (the override wins) from the git root to the working directory.
 // The deepest directory whose chain, root override included, passes `limit`, or null.
 function nestedDocChain(root, rootBytes, limit) {
-  const listed = (gitArgs) => spawnSync('git', ['-C', root, 'ls-files', '-z', ...gitArgs], { encoding: 'utf8' }).stdout.split('\0').filter(Boolean);
+  const listed = (gitArgs) => {
+    const result = gitRun(root, ['ls-files', '-z', ...gitArgs]);
+    return result.status === 0 ? result.stdout.split('\0').filter(Boolean) : [];
+  };
   const docs = new Map();
   for (const file of [...listed([]), ...listed(['--others', '--exclude-standard'])]) {
     const parts = file.split('/');
@@ -575,36 +598,38 @@ export function ownershipFindings(hub) {
   return findings;
 }
 
-// For the sync tools: null unless `repoRoot` is a declared, readable git repository of type team.
-// `touchesTracked(file)` says a path (absolute) is tracked, sits under a tracked path or holds tracked
-// files; `exclude(file)` adds the path to the repository's exclude file, anchored like ownership's own lines.
+// For the sync tools: null for a non-team repository, else a guard with `skipReason(file, shown)`
+// and `exclude(file)`. A team repository whose tracked files cannot be read fails closed.
 export function teamRepositoryGuard(hub, repoRoot) {
   const workspace = path.dirname(hub);
-  const config = (() => {
-    try {
-      return readJson(path.join(hub, '_config', 'project.json'), {});
-    } catch {
-      return {};
-    }
-  })();
-  const resolved = path.resolve(repoRoot);
-  const repository = (config.repositories ?? []).find((entry) => typeof entry.path === 'string' && path.resolve(workspace, entry.path) === resolved);
-  if (!repository || repositoryOwnership(repository) !== 'team' || !existsSync(resolved)) return null;
-  let isTracked;
-  let excludePath;
-  let prefix;
+  const real = (target) => (existsSync(target) ? realpathSync(target) : path.resolve(target));
+  const resolved = real(repoRoot);
+  const failClosed = (reason) => ({
+    skipReason: (_file, shown) => `${shown} could not be checked against git (${reason}); skipped`,
+    exclude: () => {},
+  });
+  let config;
   try {
-    isTracked = trackedLookup(resolved);
-    excludePath = excludeFile(resolved);
-    prefix = git(resolved, ['rev-parse', '--show-prefix']).trim();
+    config = readJson(path.join(hub, '_config', 'project.json'), {});
   } catch {
-    return null;
+    return resolved === real(workspace) ? null : failClosed('_config/project.json is unreadable');
   }
-  const rel = (file) => toPosix(path.relative(resolved, file));
-  return {
-    touchesTracked: (file) => isTracked.touches(rel(file)),
-    exclude: (file) => appendExclude(excludePath, `/${gitignoreLiteral(`${prefix}${rel(file)}`)}`),
-  };
+  const repository = (config.repositories ?? []).find((entry) => typeof entry.path === 'string' && real(path.resolve(workspace, entry.path)) === resolved);
+  if (!repository || repositoryOwnership(repository) !== 'team' || !existsSync(resolved)) return null;
+  const probe = gitRun(resolved, ['rev-parse', '--is-inside-work-tree']);
+  if (probe.status !== 0 && /not a git repository/i.test(probe.stderr ?? '')) return null;
+  try {
+    const isTracked = trackedLookup(resolved);
+    const excludePath = excludeFile(resolved);
+    const prefix = git(resolved, ['rev-parse', '--show-prefix']).trim();
+    const rel = (file) => toPosix(path.relative(path.resolve(repoRoot), file));
+    return {
+      skipReason: (file, shown) => (isTracked.touches(rel(file)) ? `${shown} is tracked by the project; skipped` : null),
+      exclude: (file) => appendExclude(excludePath, `/${gitignoreLiteral(`${prefix}${rel(file)}`)}`),
+    };
+  } catch (error) {
+    return failClosed(error.message.split('\n')[0]);
+  }
 }
 
 function appendExclude(file, line) {
