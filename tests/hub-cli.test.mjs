@@ -265,6 +265,34 @@ test('the bare-identifier lint covers routed documents by default and every docu
   assert.match(everything.stderr, /requirement\.md: D7 is used in prose this document never defines/);
 });
 
+test('a table row whose first cell is the identifier defines it, a later cell does not', () => {
+  const hub = fixture();
+  const plan = path.join(hub, 'plans', 'sample-feature');
+  writeFileSync(path.join(plan, 'prod-checklist.md'), checklist());
+  writeFileSync(path.join(plan, 'requirement.md'), '# Requirement\n\n| ID | Decision |\n| --- | --- |\n| D12 | Use the queue |\n| **D13** | Keep the cache |\n| `D14` | Drop the flag |\n| note | see D15 |\n\nD12, D13 and D14 stay; D15 does not.\n');
+  const result = run(hub, 'doctor', '--all-documents');
+  assert.equal(result.status, 1);
+  assert.doesNotMatch(result.stderr, /D12|D13|D14/);
+  assert.match(result.stderr, /requirement\.md: D15 is used in prose/);
+});
+
+test('the identifier lint skips .sdd/ and draft/ scratch but still reports any other undefined identifier', () => {
+  const hub = fixture();
+  const plan = path.join(hub, 'plans', 'sample-feature');
+  writeFileSync(path.join(plan, 'prod-checklist.md'), checklist());
+  for (const scratch of ['work/01-r/.sdd', 'draft/2026-12-01-q', 'work/01-r/draft']) {
+    mkdirSync(path.join(plan, scratch), { recursive: true });
+    writeFileSync(path.join(plan, scratch, 'notes.md'), '# Notes\n\nSuperseded by D7.\n');
+  }
+  assert.equal(run(hub, 'doctor', '--all-documents').status, 0, 'scratch is not checked');
+  mkdirSync(path.join(plan, 'topics'), { recursive: true });
+  writeFileSync(path.join(plan, 'topics', 'notes.md'), '# Notes\n\nSuperseded by D7.\n');
+  const result = run(hub, 'doctor', '--all-documents');
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /topics\/notes\.md: D7 is used in prose/);
+  assert.doesNotMatch(result.stderr, /\.sdd|draft\//);
+});
+
 test('doctor refuses maintenance while PROD deployment is unproven', () => {
   const hub = fixture();
   promoteToMaintenance(hub, { prodDeploymentState: 'unknown' });

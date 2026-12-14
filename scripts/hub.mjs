@@ -322,7 +322,10 @@ const identifierAnywhere = /[ADIQ]\d+/;
 // An identifier is a trace key, not content: it is fine as a trailing citation or when the reading
 // agent can resolve it inside the same document, and wrong when prose leans on it to carry meaning.
 function unresolvableIdentifiers(content) {
-  const defined = new Set([...content.matchAll(/\b([ADIQ]\d+)\b\s*(?:—|–|-|:)/g)].map((match) => match[1]));
+  const defined = new Set([
+    ...content.matchAll(/\b([ADIQ]\d+)\b\s*(?:—|–|-|:)/g),
+    ...content.matchAll(/^[ \t]*\|[ \t]*(?:\*\*|`)?([ADIQ]\d+)(?:\*\*|`)?[ \t]*\|/gm),
+  ].map((match) => match[1]));
   const prose = content
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/\b(?:19|20)\d{2}\s*-\s*[Qq][1-4]\b/g, ' ')
@@ -346,7 +349,7 @@ function identifierLintFiles(slug, feature) {
   const found = [];
   const walk = (directory) => {
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
-      if (entry.name === 'archive') continue;
+      if (entry.name === 'archive' || entry.name === '.sdd' || entry.name === 'draft') continue;
       const full = path.join(directory, entry.name);
       if (entry.isDirectory()) walk(full);
       else if (entry.name.endsWith('.md')) found.push(full);
