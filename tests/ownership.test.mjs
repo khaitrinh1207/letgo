@@ -766,3 +766,63 @@ test('a repository entry without an id is never matched by an undefined id and d
   assert.equal(result.status, 1);
   assert.match(result.stderr, /api: repository entry has no "id"/);
 });
+
+// A4: recording the type edits only the affected repository entry's text.
+const changedLines = (before, after) => {
+  const a = before.split('\n');
+  const b = after.split('\n');
+  assert.equal(a.length, b.length, 'line count is unchanged');
+  return b.filter((line, index) => line !== a[index]);
+};
+
+test('ownership --apply changes only the affected line of a hand-formatted project.json', () => {
+  const { hub } = ownershipWorkspace();
+  const original = [
+    '{',
+    '  "version": 1,',
+    '  "workspace": "sample",',
+    '  "repositories": [',
+    '    {"id":"web","path":"web"},',
+    '    {"id": "api", "path": "api", "unmanagedInstructionFiles": ["AGENTS.md"]}',
+    '  ],',
+    '  "environments": [{"id":"dev"}, {"id":"prod","production":true}],',
+    '  "skillBridges": {"canonical": ".agents/skills", "targets": []}',
+    '}',
+    '',
+  ].join('\n');
+  const file = path.join(hub, '_config', 'project.json');
+  writeFileSync(file, original);
+  assert.equal(ownershipCli(hub, 'api', 'team', '--apply').status, 0);
+  const after = readFileSync(file, 'utf8');
+  assert.deepEqual(changedLines(original, after), ['    {"id": "api", "path": "api", "ownership": "team"}']);
+  assert.deepEqual(JSON.parse(after).repositories[1], { id: 'api', path: 'api', ownership: 'team' });
+});
+
+test('ownership --apply adds the type to a compact one-line repositories array and to a multi-line entry', () => {
+  const { hub } = ownershipWorkspace();
+  const file = path.join(hub, '_config', 'project.json');
+  writeFileSync(file, '{"repositories":[{"id":"api","path":"api"}],"topLevelExtensions":[]}\n');
+  assert.equal(ownershipCli(hub, 'api', 'personal', '--apply').status, 0);
+  assert.equal(readFileSync(file, 'utf8'), '{"repositories":[{"id":"api","path":"api","ownership":"personal"}],"topLevelExtensions":[]}\n');
+
+  const multi = '{\n  "repositories": [\n    {\n      "id": "api",\n      "path": "api"\n    }\n  ]\n}\n';
+  writeFileSync(file, multi);
+  assert.equal(ownershipCli(hub, 'api', 'team', '--apply').status, 0);
+  assert.equal(readFileSync(file, 'utf8'), '{\n  "repositories": [\n    {\n      "id": "api",\n      "path": "api",\n      "ownership": "team"\n    }\n  ]\n}\n');
+});
+
+test('ownership --apply replaces an existing ownership value and an overlay in place', () => {
+  const { hub } = ownershipWorkspace();
+  const file = path.join(hub, '_config', 'project.json');
+  writeFileSync(file, '{"repositories":[{"id":"api","ownership":"personal","path":"api","unmanagedInstructionFiles":[]}]}');
+  assert.equal(ownershipCli(hub, 'api', 'team', '--apply').status, 0);
+  assert.equal(readFileSync(file, 'utf8'), '{"repositories":[{"id":"api","ownership":"team","path":"api"}]}');
+});
+
+test('ownership --apply falls back to a full rewrite when the file cannot be edited in place', () => {
+  const { hub } = ownershipWorkspace();
+  const file = path.join(hub, '_config', 'project.json');
+  writeFileSync(file, '{"repositories":[{"id":"api","path":"api"}]} \n');
+  assert.equal(ownershipCli(hub, 'api', 'team', '--apply').status, 0);
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).repositories[0].ownership, 'team');
+});

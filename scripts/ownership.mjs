@@ -306,17 +306,110 @@ function planPersonal(context) {
   ];
 }
 
+// A span scanner over JSON text: every value reports where it starts and ends, objects their
+// members (key and value spans) and arrays their items, so one entry can be edited without
+// reformatting the rest of the file. Throws on anything it cannot read.
+function scanJson(text, from = 0) {
+  let pos = from;
+  const skipSpace = () => { while (/\s/.test(text[pos] ?? '')) pos += 1; };
+  const scanString = () => {
+    const start = pos;
+    pos += 1;
+    while (text[pos] !== '"') pos += text[pos] === '\\' ? 2 : 1;
+    pos += 1;
+    return { start, end: pos, type: 'string' };
+  };
+  const scanValue = () => {
+    skipSpace();
+    const start = pos;
+    if (text[pos] === '"') return scanString();
+    if (text[pos] === '{' || text[pos] === '[') {
+      const isObject = text[pos] === '{';
+      const close = isObject ? '}' : ']';
+      const parts = [];
+      pos += 1;
+      skipSpace();
+      while (text[pos] !== close) {
+        const memberStart = pos;
+        const key = isObject ? scanString() : null;
+        if (isObject) { skipSpace(); if (text[pos] !== ':') throw new Error('expected a colon'); pos += 1; }
+        const value = scanValue();
+        parts.push({ key: key && JSON.parse(text.slice(key.start, key.end)), start: memberStart, valueStart: value.start, end: value.end, value });
+        skipSpace();
+        if (text[pos] === ',') { pos += 1; skipSpace(); } else if (text[pos] !== close) throw new Error('expected a comma');
+      }
+      pos += 1;
+      return isObject ? { start, end: pos, type: 'object', members: parts } : { start, end: pos, type: 'array', items: parts };
+    }
+    while (pos < text.length && !/[\s,}\]]/.test(text[pos])) pos += 1;
+    if (pos === start) throw new Error('unexpected character');
+    return { start, end: pos, type: 'literal' };
+  };
+  return scanValue();
+}
+
+// Text of `text` with `object`'s member `key` set to `value`, or null when it cannot be done in place.
+function setMember(text, locate, key, value) {
+  const object = locate(scanJson(text));
+  const member = object.members.find((entry) => entry.key === key);
+  const literal = JSON.stringify(value);
+  if (member) return `${text.slice(0, member.valueStart)}${literal}${text.slice(member.end)}`;
+  const last = object.members.at(-1);
+  if (!last) return null;
+  const gap = object.members.length > 1
+    ? text.slice(object.members.at(-2).end, last.start).replace(/^\s*/, '')
+    : (/\n/.test(text.slice(object.start, last.start)) ? `,${text.slice(object.start + 1, last.start)}` : ', ');
+  const separator = text.slice(last.start, last.valueStart).replace(/^"(?:[^"\\]|\\.)*"/, '');
+  const prefix = object.members.length > 1 ? gap : (gap.startsWith(',') ? gap : `,${gap}`);
+  return `${text.slice(0, last.end)}${prefix}${JSON.stringify(key)}${separator}${literal}${text.slice(last.end)}`;
+}
+
+function removeMember(text, locate, key) {
+  const object = locate(scanJson(text));
+  const index = object.members.findIndex((entry) => entry.key === key);
+  if (index < 0) return text;
+  const { members } = object;
+  if (members.length === 1) return null;
+  if (index < members.length - 1) return `${text.slice(0, members[index].start)}${text.slice(members[index + 1].start)}`;
+  return `${text.slice(0, members[index - 1].end)}${text.slice(members[index].end)}`;
+}
+
+// The new text of project.json with only entry `index` of `repositories` changed, or null.
+function editRepositoryEntry(text, index, changes, dropKeys) {
+  try {
+    const locate = (root) => {
+      const list = root.members.find((entry) => entry.key === 'repositories')?.value;
+      return list.items[index].value;
+    };
+    let edited = text;
+    for (const [key, value] of Object.entries(changes)) {
+      edited = setMember(edited, locate, key, value);
+      if (edited === null) return null;
+    }
+    for (const key of dropKeys) {
+      edited = removeMember(edited, locate, key);
+      if (edited === null) return null;
+    }
+    return edited;
+  } catch {
+    return null;
+  }
+}
+
 function planConfig(context, type, overlay) {
   const changes = { ownership: type, ...(overlay ? { overlay } : {}) };
   const legacy = context.repository.unmanagedInstructionFiles !== undefined;
   if (!legacy && Object.entries(changes).every(([key, value]) => context.repository[key] === value)) return [];
+  const index = context.config.repositories.indexOf(context.repository);
   const config = structuredClone(context.config);
-  const entry = config.repositories[context.config.repositories.indexOf(context.repository)];
+  const entry = config.repositories[index];
   Object.assign(entry, changes);
   // The legacy field is superseded by `ownership`; left behind it would keep nudging.
   delete entry.unmanagedInstructionFiles;
+  const edited = editRepositoryEntry(readFileSync(context.configPath, 'utf8'), index, changes, legacy ? ['unmanagedInstructionFiles'] : []);
+  const exact = edited !== null && (() => { try { return JSON.stringify(JSON.parse(edited)) === JSON.stringify(config); } catch { return false; } })();
   const summary = [...Object.entries(changes).map(([key, value]) => `${key} "${value}"`), ...(legacy ? ['drop legacy unmanagedInstructionFiles'] : [])].join(', ');
-  return [{ kind: 'config', path: display(context, context.configPath), file: context.configPath, content: `${JSON.stringify(config, null, 2)}\n`, reason: `record ${summary} for ${context.repository.id}` }];
+  return [{ kind: 'config', path: display(context, context.configPath), file: context.configPath, content: exact ? edited : `${JSON.stringify(config, null, 2)}\n`, reason: `record ${summary} for ${context.repository.id}` }];
 }
 
 // The repository's `.agents` link to the hub shows as `?? .agents` in git status; both types hide it.
