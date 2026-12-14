@@ -65,9 +65,10 @@ export const isExemptPath = (relative, entries) => entries.some(({ path: exempt 
 // Citations of raw files: deleting a file and dropping every citation of it is one change.
 // Lint reports the citations left behind; `drafts prune` lists the lines citing what it deletes.
 
-// Archived rounds, templates, scratch and drafts are history, and raw-index.md records removals.
+// Archived rounds, templates, scratch and drafts are history, raw-index.md records removals, and
+// skill references hold example paths.
 export const isCitationScanned = (relative) => relative.endsWith('.md')
-  && !relative.includes('/archive/') && !relative.startsWith('plans/_')
+  && !relative.includes('/archive/') && !relative.startsWith('plans/_') && !relative.startsWith('skills/')
   && !relative.split('/').includes('.sdd') && !relative.split('/').includes('draft')
   && !/^plans\/[^/]+\/verification\/raw-index\.md$/.test(relative);
 

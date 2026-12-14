@@ -482,6 +482,11 @@ test('lint does not take a URL, a placeholder, a bare extension pair or an outsi
   assert.doesNotMatch(output, gone);
 });
 
+test('lint does not scan skill references, whose example paths are not hub citations', () => {
+  const output = lintDocuments({}, (hub) => put(hub, 'skills/x/SKILL.md', '# Skill\n\nExample: fixtures/invoice.pdf and ![a](shots/gone.png)\n'));
+  assert.doesNotMatch(output, gone);
+});
+
 test('lint skips archived rounds, retired plan folders, scratch folders, drafts and raw-index.md', () => {
   const output = lintDocuments({
     'archive/old.md': '# Old\n\nevidence/gone-a.png\n',
