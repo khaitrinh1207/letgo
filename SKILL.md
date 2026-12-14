@@ -85,7 +85,8 @@ too; `lint` then skips its line budget, since the hub cannot shorten it.
 ## Search and history
 
 - Search order: 1. `rg <exact identifier> <hub or repo>` for a known name (Jira key, table,
-  decision code) — it honours .gitignore, so `draft/` is skipped; 2. `hub.mjs search "<terms>"` when
+  decision code) — it honours `.gitignore` and `.ignore` (scaffold writes `draft/` into both, so a
+  hub without git skips it too); 2. `hub.mjs search "<terms>"` when
   the words are unknown; 3. a semantic code index (such as zvec) only if the workspace already has
   one configured — never build one as a side effect. Plain text in git stays the only source of
   truth; any index is derived and disposable.
@@ -169,11 +170,23 @@ revisions, deliverables, and per-environment evidence. The registry is a generat
 
 Raw agent output (screenshots, logs, JSON, PDFs) never enters tracked folders: it goes under a
 git-ignored `draft/` (`work/<NN>-<slug>/draft/`, `plans/<feature>/draft/` or the hub's `draft/`),
-which graph, search and lint skip and which is pruned after 30 days. Only what a reader must see is
-promoted into `evidence/` (≤512 KB a file, ≤5 MB a folder). `scaffold.mjs` writes `draft/` and
-`.sdd/` to `.gitignore`; `doctor` fails when `draft/` is not ignored. Migrating spec 5 → 6: add
-`draft/` to `.gitignore`, run `hub.mjs compact <feature>` as a dry run per feature, and apply it only
-when the user asks.
+which graph, search and lint skip and which becomes prunable after 30 days (`budgets.draftDays`;
+`hub.mjs drafts prune --apply` deletes it on request). Only what a reader must see is promoted into
+`evidence/` (≤512 KB a file, ≤5 MB a folder). `scaffold.mjs` writes `draft/` and `.sdd/` to
+`.gitignore` and `draft/` to `.ignore`; `doctor` fails when `draft/` is not git-ignored.
+
+Migrating spec 5 → 6, in order:
+
+1. Update `_tools` by re-running scaffold. It never overwrites an existing file, so the rest is a
+   hand merge.
+2. Merge the new lines into the existing files: `draft/` and `.sdd/` in `.gitignore`, `draft/` in
+   `.ignore`, spec 6 in `plans/_INSTRUCTION.md`, the draft paragraph in the hub README, and the
+   draft line in the workspace `AGENTS.md`.
+3. Run `git ls-files '*draft/*'`. A pre-existing folder named `draft` that holds real documents must
+   be renamed first, or prune and lint will treat it as scratch.
+4. Run `hub.mjs compact <feature>` as a dry run per feature; apply it only when the user asks.
+5. Raw files outside any feature: follow the `lint` hint — move each into a `draft/`, then untrack it
+   with `git rm --cached`.
 
 Environments are the hub's own: `_config/project.json` `environments` lists them in promotion order,
 each `{ "id": "<lowercase id>" }`, exactly one marked `"production": true`. An empty list keeps the
@@ -262,9 +275,10 @@ the question that decays without anyone noticing:
   `qa.md` obey the same document budget as routed documents;
 - a hub under git that stopped recording: a refused checkpoint, or changes uncommitted for 24 hours.
 
-`archive/` and `plans/_*` are excluded: retired rounds are history, and history is allowed to point
-at things that are gone. `graph.mjs build` counts their broken links apart from live ones for the
-same reason, so its number and `lint`'s agree. Findings are ordered by whether they break navigation, create ambiguity,
+`archive/` and `plans/_*` are excluded from the link, orphan and evidence-citation checks: retired
+rounds are history, and history is allowed to point at things that are gone. `graph.mjs build`
+counts their broken links apart from live ones for the same reason, so its number and `lint`'s
+agree. The raw-file and storage findings still cover `plans/_*`, because raw output lands there too. Findings are ordered by whether they break navigation, create ambiguity,
 weaken metadata, or accumulate as maintenance. Repair each one as its own reviewed change.
 
 ## Tools are copies, so they are checksummed

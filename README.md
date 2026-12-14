@@ -62,8 +62,8 @@ node .agents/_tools/hub.mjs lint
 ```
 
 **Raw output stays out of git history.** Screenshots, logs, JSON and PDFs an agent produces go
-under git-ignored `draft/` folders, which search and lint skip and `hub.mjs drafts prune` clears
-after 30 days. `hub.mjs compact <feature> --apply` moves raw files git still tracks into `draft/`;
+under git-ignored `draft/` folders, which search and lint skip. A draft becomes prunable after 30
+days (`budgets.draftDays`), and `hub.mjs drafts prune --apply` removes it on request. `hub.mjs compact <feature> --apply` moves raw files git still tracks into `draft/`;
 only what a reader must see is promoted into `evidence/`, under a size cap.
 
 **Find by content, read any earlier version.** `search` ranks every hub document with BM25 and prints

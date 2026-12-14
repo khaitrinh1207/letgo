@@ -56,7 +56,7 @@ to have open, and never the same fact twice.
 | A defect or open question | `issues.md` | not routed — cite it, do not copy it |
 | A failed approach — what was tried and why it did not work | `issues.md`, section "Failed approaches"; compaction never removes it | not routed — cite it |
 | An approved plan | `work/<NN>-<slug>/plan.md`; hub-level work: `plans/_<topic>-plan.md` | not routed — cite it |
-| Per-request scratch: screenshots, logs, JSON, PDFs, temporary explanations or briefings, throwaway notes | `draft/<YYYY-MM-DD>-<request-slug>/` — inside the run (`work/<NN>-<slug>/draft/`), the feature (`plans/<feature>/draft/`) or, when tied to no feature, the hub (`draft/`); git-ignored, pruned 30 days after its last change | never routed or cited; promote what stays true into its owning document and what a reader must see into `evidence/` |
+| Per-request scratch: screenshots, logs, JSON, PDFs, temporary explanations or briefings, throwaway notes | `draft/<YYYY-MM-DD>-<request-slug>/` — inside the run (`work/<NN>-<slug>/draft/`), the feature (`plans/<feature>/draft/`) or, when tied to no feature, the hub (`draft/`); git-ignored, prunable 30 days after its last change (`budgets.draftDays`); `hub.mjs drafts prune --apply` deletes it on request | never routed or cited; promote what stays true into its owning document and what a reader must see into `evidence/` |
 | A screenshot, log excerpt or file a reader must see to trust a claim | `evidence/` next to the document that cites it (≤512 KB a file, ≤5 MB a folder) | cited from its document |
 
 A project may add rows for its own document kinds; it may not move a fact out of the document that
@@ -162,7 +162,17 @@ document budget: split them at H2 into `topics/`.
 
 ## Migrating 5 → 6
 
-Add `draft/` to the hub's `.gitignore` (`doctor` prints the line when it is missing), then run
-`hub.mjs compact <feature>` without `--apply` for each feature and review the list. Apply it only
-when the user asks.
+In order:
+
+1. Update `_tools` by re-running scaffold. It never overwrites an existing file, so the rest is a
+   hand merge.
+2. Merge the new lines into the existing files: `draft/` and `.sdd/` in `.gitignore` (`doctor`
+   prints the line when it is missing), `draft/` in `.ignore`, spec 6 in `plans/_INSTRUCTION.md`,
+   the draft paragraph in the hub README, and the draft line in the workspace `AGENTS.md`.
+3. Run `git ls-files '*draft/*'`. A pre-existing folder named `draft` that holds real documents must
+   be renamed first, or prune and lint will treat it as scratch.
+4. Run `hub.mjs compact <feature>` without `--apply` for each feature and review the list. Apply it
+   only when the user asks.
+5. Raw files outside any feature: follow the `lint` hint — move each into a `draft/`, then untrack it
+   with `git rm --cached`.
 
