@@ -315,7 +315,24 @@ test('scaffold never overwrites an existing overlay source and a second run writ
   assert.equal(rerun.status, 0, rerun.stderr);
   const writes = rerun.stdout.split('\n').filter((line) => line.startsWith('[write]') && !line.includes('.checksums.json'));
   assert.deepEqual(writes, []);
+  assert.deepEqual(rerun.stdout.split('\n').filter((line) => line.startsWith('[own  ]')), [], 'a second run must not re-apply ownership actions');
   assert.match(rerun.stdout, /0 file\(s\) created/);
+});
+
+test('the root AGENTS.md links a repository AGENTS.md only when that file exists after ownership is applied', () => {
+  const workspace = mkdtempSync(path.join(tmpdir(), 'letgo-own-links-'));
+  gitRepoIn(workspace, 'plain');
+  const owned = gitRepoIn(workspace, 'owned');
+  writeFileSync(path.join(owned, 'AGENTS.md'), 'Team rules.\n');
+  gitRepoIn(workspace, 'mine');
+  const result = scaffoldWith(workspace, ['--repos', 'plain:team,owned:team,mine:personal']);
+
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const root = readFileSync(path.join(workspace, 'AGENTS.md'), 'utf8');
+  assert.doesNotMatch(root, /plain\/AGENTS\.md/);
+  assert.match(root, /`plain`/);
+  assert.match(root, /\(\.\/owned\/AGENTS\.md\)/);
+  assert.match(root, /\(\.\/mine\/AGENTS\.md\)/);
 });
 
 test('the installed hub copy of ownership.mjs finds its template and creates a personal AGENTS.md', () => {

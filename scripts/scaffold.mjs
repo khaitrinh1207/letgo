@@ -75,13 +75,20 @@ if (hub === workspace) {
   process.exit(1);
 }
 
+// Rendered after ownership is applied: a link is only written to a file that exists, so a team
+// repository without its own AGENTS.md is listed by name and its hub overlay source instead.
+function childInstruction(repo) {
+  if (existsSync(path.join(workspace, repo, 'AGENTS.md'))) return `- [\`${repo}/AGENTS.md\`](./${repo}/AGENTS.md) — ${repo} instructions.`;
+  return `- \`${repo}\` — no AGENTS.md of its own; hub rules for it live in \`.agents/context/${repo}/\`.`;
+}
+
 function render(relativePath, replacements = {}) {
   let content = readFileSync(path.join(templatesDir, relativePath), 'utf8');
   const values = {
     PROJECT_NAME: project,
     DATE: today,
     REPOS_LIST: repos.length ? repos.map((repo) => `- \`${repo}\``).join('\n') : '- (register repository roots here)',
-    CHILD_INSTRUCTIONS: repos.length ? repos.map((repo) => `- [\`${repo}/AGENTS.md\`](./${repo}/AGENTS.md) — ${repo} instructions.`).join('\n') : '- (register repository instruction files here)',
+    CHILD_INSTRUCTIONS: repos.length ? repos.map(childInstruction).join('\n') : '- (register repository instruction files here)',
     CONTEXT_LINKS: repos.length ? repos.map((repo) => `- [\`context/${repo}/README.md\`](context/${repo}/README.md)`).join('\n') : '- (register repository context here)',
     REPOS_JSON: repos.map((repo) => `\n    {"id": "${repo}", "path": "${repo}", "ownership": "${ownershipOf.get(repo)}", "scopedPaths": []}`).join(',') + (repos.length ? '\n  ' : ''),
     ...replacements,
@@ -171,7 +178,6 @@ function writeToolChecksums(tools) {
 
 mkdirSync(hub, { recursive: true });
 let created = 0;
-created += writeIfMissing(workspace, 'AGENTS.md', render('AGENTS.md.tmpl'));
 created += writeIfMissing(hub, 'README.md', render('hub-README.md.tmpl'));
 created += writeIfMissing(hub, '.gitignore', '.env.agents\n*.local.*\n.sdd/\ndraft/\n');
 created += writeIfMissing(hub, '.ignore', 'draft/\n');
@@ -245,6 +251,8 @@ for (const repository of repositories) {
   if (repository.ownership === 'team') created += ensureOverlaySource(repository);
   applyRepositoryOwnership(repository);
 }
+// After the repositories, so the links in it match the files ownership left behind.
+created += writeIfMissing(workspace, 'AGENTS.md', render('AGENTS.md.tmpl'));
 for (const directory of ['skills', 'plans', 'context']) mkdirSync(path.join(hub, directory), { recursive: true });
 
 writeToolChecksums(installedTools.map(([, targetPath]) => targetPath));
