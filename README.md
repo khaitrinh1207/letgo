@@ -92,8 +92,9 @@ node <skill>/scripts/scaffold.mjs \
   --repos api,web
 ```
 
-Scaffold is idempotent and never overwrites an existing file, so it is safe to re-run on a hub that
-already exists.
+Scaffold is idempotent and never overwrites a file it did not generate (it refreshes the overlays it
+generated and records each repository's ownership in `project.json`), so it is safe to re-run on a
+hub that already exists. It never removes files: removals go through `hub.mjs ownership ... --apply`.
 
 Each repository is `team` (default) or `personal`: pass `--repos api:team,web:personal` or
 `--ownership <type>`. A team repository's tracked instruction files are never edited; the hub
@@ -102,7 +103,11 @@ writes git-excluded overlays (`CLAUDE.local.md`, `AGENTS.override.md`, …) that
 which win on conflict. A personal repository gets its own `AGENTS.md`. Change a type later with
 `node .agents/_tools/hub.mjs ownership <repo> team|personal` (dry run; `--apply` writes), or ask
 the agent with `/letgo team` or `/letgo personal`. `sync-agents.mjs` and `sync-skill-bridges.mjs`
-are not yet ownership-aware in team repositories.
+are not yet ownership-aware in team repositories. To check the wiring with the real agents, run
+`node tests/acceptance/agents.mjs` (outside any Claude session scratchpad).
+
+An older hub that used `unmanagedInstructionFiles` and a hand-written `CLAUDE.local.md`: move that
+file away, then run `ownership <repo> team --apply` (it also drops the legacy field).
 
 ## Requirements
 

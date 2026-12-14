@@ -4,7 +4,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, symlinkSy
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { OWNERSHIP_TYPES, applyOwnership, planOwnership } from './ownership.mjs';
+import { OWNERSHIP_TYPES, applyOwnership, defaultOverlay, planOwnership } from './ownership.mjs';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const templatesDir = path.resolve(scriptDir, '..', 'templates');
@@ -57,18 +57,31 @@ const today = new Date().toISOString().slice(0, 10);
 const explicitDefault = option('--ownership');
 if (explicitDefault !== undefined && !OWNERSHIP_TYPES.includes(explicitDefault)) fail(`--ownership must be team or personal, not "${explicitDefault}"`);
 const recordedConfigFile = path.join(hub, '_config', 'project.json');
-const recordedRepositories = existsSync(recordedConfigFile) ? JSON.parse(readFileSync(recordedConfigFile, 'utf8')).repositories ?? [] : [];
-const repositories = (option('--repos') ?? '').split(',').map((entry) => entry.trim()).filter(Boolean).map((entry) => {
+const hubConfigExists = existsSync(recordedConfigFile);
+const recordedRepositories = hubConfigExists ? JSON.parse(readFileSync(recordedConfigFile, 'utf8')).repositories ?? [] : [];
+// Each --repos entry is resolved once, by id or path, against the recorded repositories: `id` names
+// the hub context and overlay source, `path` the folder. A new hub records the entry as id = path;
+// against an existing project.json an entry that matches nothing is reported and left out.
+const unmatched = [];
+const repositories = [];
+for (const entry of (option('--repos') ?? '').split(',').map((text) => text.trim()).filter(Boolean)) {
   const split = entry.lastIndexOf(':');
   const name = split === -1 ? entry : entry.slice(0, split);
   const suffix = split === -1 ? undefined : entry.slice(split + 1);
   if (suffix !== undefined && !OWNERSHIP_TYPES.includes(suffix)) fail(`unknown ownership "${suffix}" in --repos entry "${entry}"`);
-  const recorded = recordedRepositories.find((repository) => repository.id === name || repository.path === name);
-  const recordedType = OWNERSHIP_TYPES.includes(recorded?.ownership) ? recorded.ownership : undefined;
-  return { name, ownership: suffix ?? explicitDefault ?? recordedType ?? 'team', overlay: recorded?.overlay };
-});
-const repos = repositories.map((repository) => repository.name);
-const ownershipOf = new Map(repositories.map((repository) => [repository.name, repository.ownership]));
+  const recorded = hubConfigExists
+    ? recordedRepositories.find((repository) => repository.id === name) ?? recordedRepositories.find((repository) => repository.path === name)
+    : { id: name, path: name };
+  if (!recorded || typeof recorded.id !== 'string' || typeof recorded.path !== 'string') {
+    unmatched.push(entry);
+    continue;
+  }
+  const recordedType = OWNERSHIP_TYPES.includes(recorded.ownership) ? recorded.ownership : undefined;
+  repositories.push({ id: recorded.id, path: recorded.path, ownership: suffix ?? explicitDefault ?? recordedType ?? 'team', overlay: recorded.overlay });
+}
+const repos = repositories.map((repository) => repository.id);
+const ownershipOf = new Map(repositories.map((repository) => [repository.id, repository.ownership]));
+const pathOf = new Map(repositories.map((repository) => [repository.id, repository.path]));
 
 if (hub === workspace) {
   console.error('--hub must identify the .agents data hub, not the workspace root');
@@ -78,7 +91,8 @@ if (hub === workspace) {
 // Rendered after ownership is applied: a link is only written to a file that exists, so a team
 // repository without its own AGENTS.md is listed by name and its hub overlay source instead.
 function childInstruction(repo) {
-  if (existsSync(path.join(workspace, repo, 'AGENTS.md'))) return `- [\`${repo}/AGENTS.md\`](./${repo}/AGENTS.md) — ${repo} instructions.`;
+  const folder = pathOf.get(repo);
+  if (existsSync(path.join(workspace, folder, 'AGENTS.md'))) return `- [\`${folder}/AGENTS.md\`](./${folder}/AGENTS.md) — ${repo} instructions.`;
   return `- \`${repo}\` — no AGENTS.md of its own; hub rules for it live in \`.agents/context/${repo}/\`.`;
 }
 
@@ -90,7 +104,7 @@ function render(relativePath, replacements = {}) {
     REPOS_LIST: repos.length ? repos.map((repo) => `- \`${repo}\``).join('\n') : '- (register repository roots here)',
     CHILD_INSTRUCTIONS: repos.length ? repos.map(childInstruction).join('\n') : '- (register repository instruction files here)',
     CONTEXT_LINKS: repos.length ? repos.map((repo) => `- [\`context/${repo}/README.md\`](context/${repo}/README.md)`).join('\n') : '- (register repository context here)',
-    REPOS_JSON: repos.map((repo) => `\n    {"id": "${repo}", "path": "${repo}", "ownership": "${ownershipOf.get(repo)}", "scopedPaths": []}`).join(',') + (repos.length ? '\n  ' : ''),
+    REPOS_JSON: repos.map((repo) => `\n    {"id": "${repo}", "path": "${pathOf.get(repo)}", "ownership": "${ownershipOf.get(repo)}", "scopedPaths": []}`).join(',') + (repos.length ? '\n  ' : ''),
     ...replacements,
   };
   for (const [key, value] of Object.entries(values)) content = content.replaceAll(`{{${key}}}`, value);
@@ -214,29 +228,33 @@ created += writeIfMissing(hub, 'scripts/README.md', render('scripts/README.md'))
 created += writeIfMissing(hub, '_config/project.json', render('_config/project.json'));
 created += writeIfMissing(hub, '_config/agents.json', render('_config/agents.json'));
 
-const OVERLAY_STUB = `# Hub rules for this repository
-
-Placeholder: put the hub rules that apply to this repository here. Agents read this file through
-the repository's generated overlay files; the repository's own instruction files stay untouched.
-`;
-
-// The overlay source is hub content, so an existing one is never touched; planOwnership would
-// otherwise fill it with its default text. A path outside the hub is left for planOwnership to reject.
+// The overlay source is hub content, so an existing one is never touched. Its stub is the same
+// default text planOwnership would write: it points at the workspace AGENTS.md, which a team
+// repository's agents otherwise never see. A path outside the hub is left for planOwnership to reject.
 function ensureOverlaySource(repository) {
-  const source = repository.overlay ?? `context/${repository.name}/overlay.md`;
-  if (path.isAbsolute(source) || path.normalize(source).startsWith('..')) return 0;
-  return writeIfMissing(hub, source, OVERLAY_STUB);
+  const source = repository.overlay ?? `context/${repository.id}/overlay.md`;
+  const normalized = path.normalize(source).split(path.sep).join('/');
+  if (path.isAbsolute(source) || normalized === '..' || normalized.startsWith('../')) return 0;
+  const context = { hub, workspace, root: path.join(workspace, repository.path), repository };
+  return writeIfMissing(hub, source, defaultOverlay(context));
 }
 
-// Scaffold is the explicit setup command, so the ownership plan is applied without a separate flag.
+// Scaffold is the explicit setup command, so the ownership plan is applied without a separate flag,
+// except removals: those only ever run through `hub.mjs ownership <id> <type> --apply`.
 // A repository that is not a git repository, or is not in an older project.json, cannot be planned.
 function applyRepositoryOwnership(repository) {
   try {
-    const actions = planOwnership(hub, repository.name, repository.ownership);
-    applyOwnership(hub, repository.name, actions);
-    for (const action of actions) console.log(`[${action.kind === 'skip' ? 'skip ' : 'own  '}] ${action.path} — ${action.reason}`);
+    const actions = planOwnership(hub, repository.id, repository.ownership);
+    applyOwnership(hub, repository.id, actions.filter((action) => action.kind !== 'remove'));
+    for (const action of actions) {
+      if (action.kind === 'remove') console.log(`[skip ] ${action.path} — ${action.reason}; scaffold never removes files`);
+      else console.log(`[${action.kind === 'skip' ? 'skip ' : 'own  '}] ${action.path} — ${action.reason}`);
+    }
+    if (actions.some((action) => action.kind === 'remove')) {
+      console.log(`[skip ] ${repository.id} removals not performed; to perform them run: node ${path.join(hub, '_tools', 'hub.mjs')} ownership ${repository.id} ${repository.ownership} --apply`);
+    }
   } catch (error) {
-    console.log(`[skip ] ${repository.name} ownership (${repository.ownership}) not applied: ${error.message.split('\n')[0]}`);
+    console.log(`[skip ] ${repository.id} ownership (${repository.ownership}) not applied: ${error.message.split('\n')[0]}`);
   }
 }
 
@@ -244,13 +262,17 @@ function applyRepositoryOwnership(repository) {
 // planOwnership. Either way AGENTS.md is the only entry file: every runtime in use reads it, Claude
 // Code natively since v2.1.277, and a CLAUDE.md written beside it would make Claude Code skip it.
 for (const repository of repositories) {
-  const repo = repository.name;
+  const repo = repository.id;
   created += writeIfMissing(hub, `context/${repo}/README.md`, render('context-repo.md.tmpl', { REPO_NAME: repo }));
-  ensureRepoHubLink(repo);
-  if (!existsSync(path.join(workspace, repo))) continue;
+  ensureRepoHubLink(repository.path);
+  if (!existsSync(path.join(workspace, repository.path))) {
+    console.log(`[skip ] ${repository.path} (repository folder not found under the workspace; nothing wired)`);
+    continue;
+  }
   if (repository.ownership === 'team') created += ensureOverlaySource(repository);
   applyRepositoryOwnership(repository);
 }
+for (const entry of unmatched) console.log(`[skip ] ${entry} (matches no repository id or path in ${path.relative(workspace, recordedConfigFile)})`);
 // After the repositories, so the links in it match the files ownership left behind.
 created += writeIfMissing(workspace, 'AGENTS.md', render('AGENTS.md.tmpl'));
 for (const directory of ['skills', 'plans', 'context']) mkdirSync(path.join(hub, directory), { recursive: true });

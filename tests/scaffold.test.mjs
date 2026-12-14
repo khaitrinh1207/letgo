@@ -361,6 +361,65 @@ test('the installed hub copy of ownership.mjs finds its template and creates a p
   assert.match(readFileSync(path.join(api, 'AGENTS.md'), 'utf8'), /api/);
 });
 
+test('a scaffolded team repository points every agent at the workspace AGENTS.md', () => {
+  const workspace = mkdtempSync(path.join(tmpdir(), 'letgo-own-pointer-'));
+  const api = gitRepoIn(workspace, 'api');
+  assert.equal(scaffoldWith(workspace, ['--repos', 'api']).status, 0);
+  const source = readFileSync(path.join(workspace, '.agents', 'context', 'api', 'overlay.md'), 'utf8');
+  assert.ok(!/placeholder/i.test(source));
+  for (const text of [source, readFileSync(path.join(api, 'CLAUDE.local.md'), 'utf8'), readFileSync(path.join(api, 'AGENTS.override.md'), 'utf8')]) {
+    assert.ok(text.includes('`../AGENTS.md`'), text);
+  }
+});
+
+// A repository whose id differs from its folder: the overlay source and the plan must agree on the id.
+function divergentWorkspace() {
+  const workspace = mkdtempSync(path.join(tmpdir(), 'letgo-own-divergent-'));
+  const root = gitRepoIn(workspace, 'svc-repo');
+  mkdirSync(path.join(workspace, '.agents', '_config'), { recursive: true });
+  writeFileSync(path.join(workspace, '.agents', '_config', 'project.json'), `${JSON.stringify({ repositories: [{ id: 'svc', path: 'svc-repo', scopedPaths: [] }] }, null, 2)}\n`);
+  return { workspace, root };
+}
+
+test('--repos resolved by folder uses the recorded id for the overlay source', () => {
+  const { workspace, root } = divergentWorkspace();
+  const result = scaffoldWith(workspace, ['--repos', 'svc-repo']);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.ok(existsSync(path.join(workspace, '.agents', 'context', 'svc', 'overlay.md')));
+  assert.equal(existsSync(path.join(workspace, '.agents', 'context', 'svc-repo')), false);
+  assert.ok(readFileSync(path.join(root, 'CLAUDE.local.md'), 'utf8').includes('context/svc/overlay.md'));
+});
+
+test('--repos id:personal resolves to the recorded folder and applies the type', () => {
+  const { workspace, root } = divergentWorkspace();
+  const result = scaffoldWith(workspace, ['--repos', 'svc:personal']);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.ok(existsSync(path.join(root, 'AGENTS.md')));
+  assert.equal(projectConfig(workspace).repositories[0].ownership, 'personal');
+});
+
+test('a --repos entry that matches nothing, or whose folder is missing, prints a skip line naming it', () => {
+  const { workspace } = divergentWorkspace();
+  const json = path.join(workspace, '.agents', '_config', 'project.json');
+  writeFileSync(json, `${JSON.stringify({ repositories: [{ id: 'svc', path: 'svc-repo' }, { id: 'gone', path: 'gone-dir' }] })}\n`);
+  const result = scaffoldWith(workspace, ['--repos', 'ghost,gone']);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.match(result.stdout, /\[skip \] ghost\b/);
+  assert.match(result.stdout, /\[skip \] gone\b/);
+});
+
+test('scaffold never removes overlays: it applies the rest and prints the exact command for the removals', () => {
+  const workspace = mkdtempSync(path.join(tmpdir(), 'letgo-own-noremove-'));
+  const api = gitRepoIn(workspace, 'api');
+  assert.equal(scaffoldWith(workspace, ['--repos', 'api']).status, 0);
+  const result = scaffoldWith(workspace, ['--repos', 'api:personal']);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.ok(existsSync(path.join(api, 'CLAUDE.local.md')), 'the overlay stays');
+  assert.ok(existsSync(path.join(api, 'AGENTS.md')), 'non-removal actions still apply');
+  assert.match(result.stdout, /api\/CLAUDE\.local\.md/);
+  assert.ok(result.stdout.includes(`node ${path.join(workspace, '.agents')}/_tools/hub.mjs ownership api personal --apply`), result.stdout);
+});
+
 test('ownership --apply adds the .agents exclude for an untracked link', () => {
   const workspace = mkdtempSync(path.join(tmpdir(), 'letgo-own-apply-'));
   const api = gitRepoIn(workspace, 'api');

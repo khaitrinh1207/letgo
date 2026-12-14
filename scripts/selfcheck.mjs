@@ -77,8 +77,9 @@ function checkDocumentedToolsExist() {
     .filter(existsSync)
     .map(textOf)
     .join('\n');
-  // A glob such as `tests/*.test.mjs` names a pattern, not a shipped file.
-  const named = [...new Set([...documentation.matchAll(/(?<![\w*.])([a-z][\w-]*\.mjs)/g)].map((match) => match[1]))];
+  // A glob such as `tests/*.test.mjs` names a pattern, not a shipped file; `tests/acceptance/` holds
+  // test programs, not tools.
+  const named = [...new Set([...documentation.matchAll(/(?<![\w*.]|tests\/acceptance\/)([a-z][\w-]*\.mjs)/g)].map((match) => match[1]))];
   const missing = named.filter((name) => !existsSync(path.join(scriptDir, name)));
   if (missing.length) return failed('documented tools exist', `named in documentation but not shipped: ${missing.join(', ')}`);
   return pass('documented tools exist', `${named.length} tool(s) named in prose are shipped`);

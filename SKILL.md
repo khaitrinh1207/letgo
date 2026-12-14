@@ -57,16 +57,22 @@ node <skill>/scripts/scaffold.mjs \
 `--repos` entries may end in `:team` or `:personal`; `--ownership` sets the default for the rest
 (no flag: `team`). Each repository's choice is recorded as `"ownership"` in `_config/project.json`
 and applied: a team repository gets hub overlay files and its tracked files stay untouched, a
-personal one gets a missing `AGENTS.md`. The repository's `.agents` link is added to its git exclude.
+personal one gets a missing `AGENTS.md` and a missing `CLAUDE.md` (`@AGENTS.md`). The repository's
+`.agents` link is added to its git exclude.
 
 The workspace root owns `AGENTS.md`; the hub owns `README.md` and agent context. Scaffold is
-idempotent and never overwrites an existing file.
+idempotent and never overwrites a file it did not generate (it refreshes generated overlays and
+records ownership in `project.json`); it never removes files, and prints the `ownership ... --apply`
+command for any removal.
 
-Project rules live only in the hub and the workspace `AGENTS.md` (its entry file). An agent-specific
-file (`CLAUDE.md`, `GEMINI.md`, `AGENTS.override.md`) only forwards to it — an `@AGENTS.md` import, a
-symlink, or a copy this skill's tools generate. Every repository has an ownership type,
+Project rules live only in the hub and the workspace `AGENTS.md` (its entry file). In hub-managed
+roots (workspace root, personal repositories) an agent-specific file (`CLAUDE.md`, `GEMINI.md`,
+`AGENTS.override.md`) only forwards to it — an `@AGENTS.md` import, a symlink, or a copy this
+skill's tools generate; a team repository's own files are the team's. An overlay source line that
+starts with `@` is read by Claude Code as an import. Every repository has an ownership type,
 `repositories[].ownership` in `_config/project.json` (missing → `team`; a legacy
-`unmanagedInstructionFiles` reads as `team` and `doctor` says to migrate). Generated overlays state
+`unmanagedInstructionFiles` reads as `team` and `doctor` says to migrate: move the old hand-written
+`CLAUDE.local.md` away, then run `ownership <repo> team --apply`, which also drops the field). Generated overlays state
 the precedence, verbatim: "Rules here come from two places: (1) the hub rules below — the standard;
 (2) this repository's own instruction files (AGENTS.md, CLAUDE.md, …) — they still apply. Where they
 conflict, (1) wins. Never edit the files in (2)." So the workspace `AGENTS.md` overrides each
