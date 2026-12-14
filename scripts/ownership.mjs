@@ -232,6 +232,17 @@ function readOpencodeConfig(context) {
 }
 
 const absoluteOverlay = (context, source) => path.join(realpathSync(context.hub), source);
+const absoluteWorkspaceRules = (context) => path.join(path.dirname(realpathSync(context.hub)), 'AGENTS.md');
+const workspaceRulesFile = (context) => (existsSync(path.join(context.workspace, 'AGENTS.md')) ? path.join(context.workspace, 'AGENTS.md') : null);
+
+// The hub's entry file never loads in a team repository (agents stop at the repository's git root, and
+// Claude Code reads AGENTS.md only without a CLAUDE.md), so each overlay carries its text verbatim.
+function withWorkspaceRules(context, text) {
+  const file = workspaceRulesFile(context);
+  if (!file) return text;
+  const rules = withNewline(readFileSync(file, 'utf8'));
+  return `## Workspace rules (copied from ${toPosix(path.relative(context.root, file))}, sha256 ${sha256(readFileSync(file, 'utf8'))})\n\n${rules}\n${text}`;
+}
 
 function planOpencode(context) {
   const blocked = blockedReason(context, OPENCODE_CONFIG, 'OpenCode');
@@ -240,11 +251,17 @@ function planOpencode(context) {
   if (invalid) return [skip(context, OPENCODE_CONFIG, `${OPENCODE_CONFIG} is not a JSON object with an instructions list; letgo leaves it alone`)];
   const wanted = absoluteOverlay(context, context.overlaySource);
   const previous = absoluteOverlay(context, context.repository.overlay ?? `context/${context.repository.id}/overlay.md`);
+  const workspaceFile = workspaceRulesFile(context) ? absoluteWorkspaceRules(context) : null;
   const current = config.instructions ?? [];
-  const stale = previous !== wanted && current.includes(previous);
-  const write = current.includes(wanted) && !stale ? [] : [{
+  const managed = [previous, absoluteWorkspaceRules(context)];
+  // Entries already in place keep their position; a missing one is appended, a stale one dropped.
+  const next = [
+    ...current.filter((entry) => !managed.includes(entry) || entry === wanted || entry === workspaceFile),
+    ...[wanted, workspaceFile].filter((entry) => entry && !current.includes(entry)),
+  ];
+  const write = next.length === current.length && next.every((entry, index) => entry === current[index]) ? [] : [{
     kind: 'write', path: display(context, file), file,
-    content: `${JSON.stringify({ ...config, instructions: [...current.filter((entry) => entry !== previous && entry !== wanted), wanted] }, null, 2)}\n`,
+    content: `${JSON.stringify({ ...config, instructions: next }, null, 2)}\n`,
     reason: `${exists ? 'add the hub overlay to the instructions' : 'hub rules'} for OpenCode`,
   }];
   return [...write, ...planExclude(context, OPENCODE_CONFIG)];
@@ -255,9 +272,10 @@ function planTeam(context) {
   const sourceFile = path.join(context.hub, context.overlaySource);
   const text = withNewline(existsSync(sourceFile) ? readFileSync(sourceFile, 'utf8') : defaultOverlay(context, hubRef));
   const actions = existsSync(sourceFile) ? [] : [{ kind: 'write', path: display(context, sourceFile), file: sourceFile, content: text, reason: 'overlay source, created with default hub rules — edit it' }];
-  actions.push(...planOverlayFile(context, 'CLAUDE.local.md', 'Claude Code', claudeLocalContent(context, text)));
-  actions.push(...planOverlayFile(context, 'AGENTS.override.md', 'Codex', codexOverrideContent(context, text)));
-  if (context.targets.antigravity) actions.push(...planOverlayFile(context, 'GEMINI.md', 'Antigravity', `${sourceHeader(context)}\n${text}`));
+  const hubText = withWorkspaceRules(context, text);
+  actions.push(...planOverlayFile(context, 'CLAUDE.local.md', 'Claude Code', claudeLocalContent(context, hubText)));
+  actions.push(...planOverlayFile(context, 'AGENTS.override.md', 'Codex', codexOverrideContent(context, hubText)));
+  if (context.targets.antigravity) actions.push(...planOverlayFile(context, 'GEMINI.md', 'Antigravity', `${sourceHeader(context)}\n${hubText}`));
   if (context.targets.opencode) actions.push(...planOpencode(context));
   return actions;
 }
@@ -275,7 +293,7 @@ function planOverlayRemovals(context) {
   const wanted = absoluteOverlay(context, context.overlaySource);
   if (invalid || !exists || !(config.instructions ?? []).includes(wanted)) return actions;
   const { instructions, ...rest } = config;
-  const remaining = instructions.filter((entry) => entry !== wanted);
+  const remaining = instructions.filter((entry) => entry !== wanted && entry !== absoluteWorkspaceRules(context));
   const kept = remaining.length ? { ...rest, instructions: remaining } : rest;
   // Without a header letgo cannot prove the file is its own, so it only takes its entry out.
   actions.push({ kind: 'remove', path: display(context, file), file, content: `${JSON.stringify(kept, null, 2)}\n`, reason: 'drop the hub overlay from the OpenCode instructions; the file stays' });
@@ -466,6 +484,11 @@ function teamFindings(hub, repository, actions) {
     const limit = readJson(path.join(hub, '_config', 'agents.json'), {}).codexProjectDocMaxBytes ?? CODEX_DEFAULT_MAX_BYTES;
     warnings.push(`${repository.path}: AGENTS.md is ${tooLarge[1]} bytes, over Codex's project_doc_max_bytes (${limit}), so AGENTS.override.md only names it instead of embedding it — raise project_doc_max_bytes in the Codex config and codexProjectDocMaxBytes in _config/agents.json to embed it`);
   }
+  const embedded = [path.join(path.dirname(hub), 'AGENTS.md'), path.join(hub, repository.overlay ?? `context/${repository.id}/overlay.md`)];
+  for (const file of embedded) {
+    const line = importLikeLine(file);
+    if (line) warnings.push(`${repository.path}: ${path.relative(path.dirname(hub), file)} line ${line} starts with @, which Claude Code reads as an import inside CLAUDE.local.md — reword it`);
+  }
   const chain = nestedDocChain(path.join(path.dirname(hub), repository.path), Buffer.byteLength(text), readJson(path.join(hub, '_config', 'agents.json'), {}).codexProjectDocMaxBytes ?? CODEX_DEFAULT_MAX_BYTES);
   if (chain) {
     warnings.push(`${repository.path}: Codex reads ${chain.total} bytes of project docs along ${chain.names.join(' → ')}, over project_doc_max_bytes (${chain.limit}) — raise project_doc_max_bytes in the Codex config and codexProjectDocMaxBytes in _config/agents.json, or shorten the nested docs`);
@@ -473,7 +496,20 @@ function teamFindings(hub, repository, actions) {
   return { errors, warnings };
 }
 
-const NESTED_DOC_NAMES = ['AGENTS.override.md', 'AGENTS.md'];
+// First line (1-based) outside a code fence that starts with `@`, or 0.
+function importLikeLine(file) {
+  if (!existsSync(file)) return 0;
+  let fenced = false;
+  const lines = readFileSync(file, 'utf8').split('\n');
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index].trim();
+    if (/^(```|~~~)/.test(line)) fenced = !fenced;
+    else if (!fenced && line.startsWith('@')) return index + 1;
+  }
+  return 0;
+}
+
+const NESTED_DOC_NAMES =['AGENTS.override.md', 'AGENTS.md'];
 const NESTED_DOC_SKIPPED = new Set(['node_modules', '.git']);
 
 // Codex loads one doc per directory (the override wins) from the git root to the working directory.

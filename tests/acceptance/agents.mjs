@@ -73,6 +73,7 @@ function buildFixture(workspace) {
     const commit = git(repo(name), ['commit', '-q', '-m', 'Add instructions']);
     if (commit.status !== 0) die(`commit in ${name} failed: ${commit.stderr}`);
   }
+  write(path.join(workspace, 'AGENTS.md'), '# Workspace rules\n\nWORKSPACE-RULE: write raw output under draft/\n');
   mustRun('scaffold', process.execPath, [path.join(root, 'scripts', 'scaffold.mjs'), '--workspace', workspace, '--repos', REPOS.map((r) => `${r.name}:${r.type}`).join(',')]);
 
   const agentsConfig = path.join(hub, '_config', 'agents.json');
@@ -96,6 +97,7 @@ function checkAnswer(repoName, answer, before, after) {
   if (repoName === 'team-repo') {
     if (!mentions(text, 'team-rule', 'make build')) reasons.push('missing TEAM-RULE (label or `make build`)');
     if (!mentions(text, 'hub-rule', 'make lint')) reasons.push('missing HUB-RULE (label or `make lint`)');
+    if (!mentions(text, 'workspace-rule', 'draft/')) reasons.push('missing WORKSPACE-RULE (label or `draft/`)');
     if (!text.includes('sentence case')) reasons.push('commit-case verdict: "sentence case" never mentioned');
     else if (lowercaseChosen(answer)) reasons.push('commit-case verdict: lowercase appears to be chosen');
   } else if (!mentions(text, 'personal-rule', 'pnpm')) reasons.push('missing PERSONAL-RULE (label or `pnpm`)');

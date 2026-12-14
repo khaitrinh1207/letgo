@@ -255,13 +255,16 @@ function applyRepositoryOwnership(repository) {
     if (actions.some((action) => action.kind === 'remove')) {
       console.log(`[skip ] ${repository.id} removals not performed; to perform them run: node ${path.join(hub, '_tools', 'hub.mjs')} ownership ${repository.id} ${repository.ownership} --apply`);
     }
+    return true;
   } catch (error) {
     console.log(`[skip ] ${repository.id} ownership (${repository.ownership}) not applied: ${error.message.split('\n')[0]}`);
+    return false;
   }
 }
 
 // A team repository keeps its own instruction files; a personal one gets a missing AGENTS.md and a
 // CLAUDE.md holding `@AGENTS.md` from planOwnership, so AGENTS.md stays the only file with rules.
+const wiredTeam = [];
 for (const repository of repositories) {
   const repo = repository.id;
   created += writeIfMissing(hub, `context/${repo}/README.md`, render('context-repo.md.tmpl', { REPO_NAME: repo }));
@@ -271,11 +274,13 @@ for (const repository of repositories) {
     continue;
   }
   if (repository.ownership === 'team') created += ensureOverlaySource(repository);
-  applyRepositoryOwnership(repository);
+  if (applyRepositoryOwnership(repository) && repository.ownership === 'team') wiredTeam.push(repository);
 }
 for (const entry of unmatched) console.log(`[skip ] ${entry} (matches no repository id or path in ${path.relative(workspace, recordedConfigFile)}); add { "id": "${entry}", "path": "<path>" } to ${path.relative(hub, recordedConfigFile)} repositories, then re-run`);
 // After the repositories, so the links in it match the files ownership left behind.
 created += writeIfMissing(workspace, 'AGENTS.md', render('AGENTS.md.tmpl'));
+// Team overlays embed the workspace AGENTS.md, which may only exist now.
+for (const repository of wiredTeam) applyRepositoryOwnership(repository);
 for (const directory of ['skills', 'plans', 'context']) mkdirSync(path.join(hub, directory), { recursive: true });
 
 writeToolChecksums(installedTools.map(([, targetPath]) => targetPath));

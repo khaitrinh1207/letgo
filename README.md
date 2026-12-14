@@ -98,13 +98,13 @@ hub that already exists. It never removes files: removals go through `hub.mjs ow
 
 Each repository is `team` (default) or `personal`: pass `--repos api:team,web:personal` or
 `--ownership <type>`. A team repository's tracked instruction files are never edited; the hub
-writes git-excluded overlays (`CLAUDE.local.md`, `AGENTS.override.md`, …) that carry the hub rules
+writes git-excluded overlays (`CLAUDE.local.md`, `AGENTS.override.md`, …) that carry the workspace `AGENTS.md` and the hub rules
 (embedded, because Claude Code skips imports resolving outside the project in headless runs),
 which win on conflict. A personal repository gets its own `AGENTS.md` and a `CLAUDE.md` holding `@AGENTS.md`, each
 only when missing. Change a type later with
 `node .agents/_tools/hub.mjs ownership <repo> team|personal` (dry run; `--apply` writes), or ask
 the agent with `/letgo team` or `/letgo personal`. `sync-agents.mjs` and `sync-skill-bridges.mjs`
-are not yet ownership-aware in team repositories. To check the wiring with the real agents, run
+skip paths a team repository tracks and git-exclude what they write there. To check the wiring with the real agents, run
 `node tests/acceptance/agents.mjs` (outside any Claude session scratchpad).
 
 An older hub that used `unmanagedInstructionFiles` and a hand-written `CLAUDE.local.md`: move that
