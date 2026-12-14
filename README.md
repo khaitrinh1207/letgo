@@ -52,7 +52,7 @@ section.
 **Evidence expires; the hub says so out loud.** A note reading `[STG 2026-03-14]` looks identical
 five months later, which is how a hub quietly starts lying. `hub.mjs lint` reports the health of the
 knowledge base — broken and ambiguous links, orphans, headings with no content, required documents
-that were never written, evidence past its refresh limit (30 days for measurements, 90 for
+that were never written, citations of screenshots and PDFs that were deleted, evidence past its refresh limit (30 days for measurements, 90 for
 infrastructure, never for a `history` record), and labels that can never expire because they carry
 no date or no source line. It only ever reports: repairs are made as reviewed changes, never by the
 linter.

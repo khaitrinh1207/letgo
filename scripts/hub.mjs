@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { compact, DRAFT_AGE_DAYS, draftIgnoreProblem, isDraftPath, pruneDrafts, storageFindings } from './compaction.mjs';
 import { checkpoint, history, historyFindings, show } from './history.mjs';
 import { evaluate, search } from './search.mjs';
-import { rawFileExemptions } from './rawfiles.mjs';
+import { citationCandidates, citationResolves, isCitationScanned, rawCitations, rawFileExemptions } from './rawfiles.mjs';
 import { applyOwnership, legacyNudges, OWNERSHIP_TYPES, ownershipFindings, ownershipProblems, planOwnership, repositoryOwnership } from './ownership.mjs';
 
 const args = process.argv.slice(2);
@@ -714,7 +714,22 @@ function ephemeralEvidenceFindings() {
       if (count) findings.push({ severity: 'metadata', message: `${relative}: ${count} citation(s) of /tmp or .superpowers evidence that no longer exists — copy the evidence into verification/, or cite a hub commit read back with hub.mjs show` });
       // compact's own `verification/raw-index.md` lists draft paths on purpose.
       const drafts = relative.endsWith('/verification/raw-index.md') ? 0 : content.match(draftCitation)?.length ?? 0;
-      if (drafts) findings.push({ severity: 'metadata', message: `${relative}: ${drafts} citation(s); it cites draft/ evidence that expires after ${DRAFT_AGE_DAYS} days — promote the file into evidence/ and cite that` });
+      if (drafts) findings.push({ severity: 'metadata', message: `${relative}: ${drafts} citation(s); it cites draft/ evidence that expires after ${DRAFT_AGE_DAYS} days — promote it into evidence/ if it must outlive the draft; otherwise drop the citation when the draft is pruned` });
+    }
+  }
+  return findings;
+}
+
+// A raw file deleted by a purge or `drafts prune` must take every citation of it along.
+function deadRawCitationFindings() {
+  const findings = [];
+  for (const file of markdownFiles(hub)) {
+    const relative = hubRelative(file);
+    if (!isCitationScanned(relative)) continue;
+    for (const { line, path: cited } of rawCitations(readFileSync(file, 'utf8'))) {
+      const candidates = citationCandidates(hub, relative, cited);
+      if (!candidates.length || citationResolves(candidates)) continue;
+      findings.push({ severity: 'navigation', message: `${relative}:${line}: cites ${cited}, which no longer exists — the file was deleted: drop the citation (write "(image removed)" where a sentence or table cell would be empty), or restore the file` });
     }
   }
   return findings;
@@ -899,6 +914,7 @@ function lint() {
   for (const slug of featureSlugs()) findings.push(...featureBudgetFindings(slug), ...duplicateDecisionFindings(slug));
   findings.push(...instructionBudgetFindings());
   findings.push(...ephemeralEvidenceFindings());
+  findings.push(...deadRawCitationFindings());
   findings.push(...storageFindings(hub, featureSlugs()));
 
   const order = ['navigation', 'ambiguity', 'metadata', 'maintenance'];

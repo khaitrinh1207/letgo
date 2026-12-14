@@ -378,8 +378,116 @@ test('lint flags tracked markdown citing a draft/ path, but not a placeholder or
   });
   buildGraph(hub);
   const output = run(hub, 'lint').stdout;
-  assert.match(output, /METADATA.*current-context\.md.*cites draft\/ evidence that expires after 30 days.*evidence\//);
+  assert.match(output, /METADATA.*current-context\.md: 1 citation\(s\); it cites draft\/ evidence that expires after 30 days — promote it into evidence\/ if it must outlive the draft; otherwise drop the citation when the draft is pruned/);
   assert.doesNotMatch(output, /requirement\.md.*cites draft/);
   assert.doesNotMatch(output, /notes\.md.*cites draft/);
   rmSync(hub, { recursive: true, force: true });
+});
+
+// A raw file that was deleted while documents still cite it. Each helper call lints a fresh hub.
+const gone = /which no longer exists/;
+const put = (hub, relative, content = 'x') => {
+  mkdirSync(path.dirname(path.join(hub, relative)), { recursive: true });
+  writeFileSync(path.join(hub, relative), content);
+};
+const lintDocuments = (documents, prepare = () => {}) => {
+  const hub = fixture({ documents });
+  prepare(hub);
+  buildGraph(hub);
+  const output = run(hub, 'lint').stdout;
+  rmSync(hub, { recursive: true, force: true });
+  return output;
+};
+
+test('lint reports a cited raw file that no longer exists, once per citation, with its line', () => {
+  const output = lintDocuments({
+    'current-context.md': '# Current context\n\nScreenshot: ![shot](evidence/missing.png)\nSee also `work/15/qc/rerun/r32/x.jpeg` and work/15/report.pdf.\n',
+  });
+  const lines = output.split('\n').filter((line) => gone.test(line));
+  assert.equal(lines.length, 3, output);
+  assert.ok(lines.every((line) => line.startsWith('NAVIGATION ')));
+  assert.ok(lines.includes('NAVIGATION  plans/sample-feature/current-context.md:3: cites evidence/missing.png, which no longer exists — the file was deleted: drop the citation (write "(image removed)" where a sentence or table cell would be empty), or restore the file'));
+  assert.ok(lines.some((line) => line.includes('current-context.md:4: cites work/15/qc/rerun/r32/x.jpeg,')));
+  assert.ok(lines.some((line) => line.includes('current-context.md:4: cites work/15/report.pdf,')));
+  assert.match(output, /3 navigation/);
+});
+
+test('lint counts a link target without a slash and drops its anchor and query', () => {
+  const output = lintDocuments({ 'current-context.md': '# Current context\n\n![a](shot.png) [b](report.pdf#page=2) [c](plain.png?raw=1)\n' });
+  assert.equal(output.split('\n').filter((line) => gone.test(line)).length, 3, output);
+  assert.match(output, /cites shot\.png,/);
+  assert.match(output, /cites report\.pdf,/);
+  assert.match(output, /cites plain\.png,/);
+});
+
+test('lint stays quiet about a cited raw file that exists, wherever the repository resolves it', () => {
+  const output = lintDocuments({
+    'current-context.md': [
+      '# Current context',
+      '',
+      '![own folder](evidence/a.png)',
+      'Hub root: `plans/sample-feature/evidence/b.png`',
+      'Hub-relative with prefix: .agents/plans/sample-feature/evidence/b.png',
+      'Workspace root: letgo-lint-workspace-shots/c.png',
+      'Feature dir: work/01-r/qc/d.jpg',
+      'Absolute inside the hub: HUB/plans/sample-feature/evidence/a.png',
+      '',
+    ].join('\n'),
+    'evidence/a.png': 'png',
+    'evidence/b.png': 'png',
+    'work/01-r/qc/d.jpg': 'jpg',
+  }, (hub) => {
+    put(path.dirname(hub), 'letgo-lint-workspace-shots/c.png');
+    const file = path.join(hub, 'plans/sample-feature/current-context.md');
+    writeFileSync(file, readFileSync(file, 'utf8').replace('HUB', hub));
+  });
+  rmSync(path.join(tmpdir(), 'letgo-lint-workspace-shots'), { recursive: true, force: true });
+  assert.doesNotMatch(output, gone);
+});
+
+test('lint resolves a path against the run folder, so draft/x.png from a run document is found', () => {
+  const lines = lintDocuments({
+    'work/01-r/qc.md': '# QC\n\nSee draft/x.png and draft/missing.png\n',
+    'work/01-r/draft/x.png': 'png',
+  }).split('\n').filter((line) => gone.test(line));
+  assert.equal(lines.length, 1, lines.join('\n'));
+  assert.match(lines[0], /work\/01-r\/qc\.md:3: cites draft\/missing\.png,/);
+  const hubRoot = lintDocuments({ 'current-context.md': '# Current context\n\nSee draft/hub.png\n' }, (hub) => put(hub, 'draft/hub.png'));
+  assert.doesNotMatch(hubRoot, gone);
+});
+
+test('lint treats a glob as cited when nothing matches and as fine when a file matches', () => {
+  const output = lintDocuments({
+    'current-context.md': '# Current context\n\nMatching: evidence/shot-*.png\nNothing: evidence/none-*.jpg\n',
+    'evidence/shot-1.png': 'png',
+  });
+  const lines = output.split('\n').filter((line) => gone.test(line));
+  assert.equal(lines.length, 1, output);
+  assert.match(lines[0], /current-context\.md:4: cites evidence\/none-\*\.jpg,/);
+});
+
+test('lint does not take a URL, a placeholder, a bare extension pair or an outside path for a citation', () => {
+  const output = lintDocuments({
+    'current-context.md': [
+      '# Current context',
+      '',
+      'URL: https://example.com/shots/a.png and [b](http://example.com/b.pdf) and //cdn.example.com/c.png',
+      'Placeholder: evidence/<name>.png, work/{id}/x.jpg, $DIR/shot.png, `evidence/${run}/y.png`',
+      'Pair: files are .pdf/.png or .jpg/.png here',
+      'Outside: /tmp/session/shot.png, ~/Downloads/x.png, /srv/other/y.png, /var/folders/z/w.pdf',
+      'Data file: evidence/result.json',
+      '',
+    ].join('\n'),
+  });
+  assert.doesNotMatch(output, gone);
+});
+
+test('lint skips archived rounds, retired plan folders, scratch folders, drafts and raw-index.md', () => {
+  const output = lintDocuments({
+    'archive/old.md': '# Old\n\nevidence/gone-a.png\n',
+    'work/01-r/.sdd/notes.md': '# Scratch\n\nevidence/gone-b.png\n',
+    'verification/raw-index.md': '# Raw index\n\n| `work/01-r/qc/gone-c.png` | `work/01-r/draft/qc/gone-c.png` | abc1234 |\n',
+    'work/01-r/draft/notes.md': '# Draft notes\n\nevidence/gone-d.png\n',
+  }, (hub) => put(hub, 'plans/_topic/note.md', '# Topic\n\nevidence/gone-e.png\n'));
+  assert.doesNotMatch(output, gone);
 });

@@ -192,6 +192,58 @@ test('drafts prune dry run deletes nothing; --apply deletes only drafts older th
   assert.ok(existsSync(path.join(hub, 'plans/sample-feature/work/02-new/draft/b.png')));
 });
 
+test('drafts prune lists each tracked document line citing a stale entry, in the dry run and with --apply', () => {
+  const build = () => {
+    const hub = hubFixture();
+    write(hub, '.gitignore', 'draft/\n');
+    write(hub, 'plans/sample-feature/work/01-old/report.md', '# Report\n\n![shot](draft/2026-10-01-q/a.png)\n');
+    write(hub, 'plans/sample-feature/topics/sizing.md', '# Sizing\n\nLine two\nSee `work/01-old/draft/2026-10-01-q/a.png` and work/01-old/draft/loose.jpg\nFresh: work/02-new/draft/b.png\n');
+    write(hub, 'plans/sample-feature/archive/old-round.md', '# Old round\n\nwork/01-old/draft/loose.jpg\n');
+    write(hub, 'plans/sample-feature/verification/raw-index.md', '# Raw index\n\n| `qc/a.png` | `work/01-old/draft/2026-10-01-q/a.png` | abc |\n');
+    commitAll(hub);
+    write(hub, 'plans/sample-feature/work/01-old/draft/2026-10-01-q/a.png', 'png', { ageDays: 40 });
+    write(hub, 'plans/sample-feature/work/01-old/draft/loose.jpg', 'jpg', { ageDays: 40 });
+    write(hub, 'plans/sample-feature/work/02-new/draft/b.png', 'png', { ageDays: 2 });
+    return hub;
+  };
+  // The citing lines follow the entry they cite, sorted by document.
+  const citationsAfter = (lines, entry) => {
+    const at = lines.findIndex((line) => line.startsWith(`${entry}  `));
+    assert.ok(at >= 0, `${entry} is listed`);
+    const following = [];
+    for (let index = at + 1; lines[index]?.startsWith('  cited by '); index += 1) following.push(lines[index]);
+    return following;
+  };
+  const dropLine = 'Drop these citations in the same change (hub.mjs lint reports the ones left).';
+  for (const apply of [false, true]) {
+    const hub = build();
+    const result = run(hub, 'drafts', 'prune', ...(apply ? ['--apply'] : []));
+    assert.equal(result.status, 0, result.stderr);
+    const lines = result.stdout.split('\n');
+    assert.deepEqual(citationsAfter(lines, 'plans/sample-feature/work/01-old/draft/2026-10-01-q'), [
+      '  cited by plans/sample-feature/topics/sizing.md:4',
+      '  cited by plans/sample-feature/work/01-old/report.md:3',
+    ]);
+    assert.deepEqual(citationsAfter(lines, 'plans/sample-feature/work/01-old/draft/loose.jpg'), ['  cited by plans/sample-feature/topics/sizing.md:4']);
+    assert.doesNotMatch(result.stdout, /archive|raw-index|02-new/);
+    assert.equal(lines.filter((line) => line === dropLine).length, 1);
+    assert.equal(lines.filter(Boolean).at(-1), dropLine);
+    assert.equal(existsSync(path.join(hub, 'plans/sample-feature/work/01-old/draft/loose.jpg')), !apply);
+  }
+});
+
+test('drafts prune prints no citation lines and no reminder when nothing cites a stale entry', () => {
+  const hub = hubFixture();
+  write(hub, 'plans/sample-feature/work/01-old/draft/a.png', 'png', { ageDays: 31 });
+  write(hub, 'plans/sample-feature/topics/sizing.md', '# Sizing\n\nSee work/01-old/draft/other.png\n');
+  for (const args of [[], ['--apply']]) {
+    const result = run(hub, 'drafts', 'prune', ...args);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /work\/01-old\/draft/);
+    assert.doesNotMatch(result.stdout, /cited by|Drop these citations/);
+  }
+});
+
 test('staleDrafts ages each request folder separately and prune deletes only the old one', () => {
   const hub = hubFixture();
   const draft = 'plans/sample-feature/work/01-r/draft';

@@ -71,6 +71,12 @@ owns it. Rules that follow from this:
   fails when `.gitignore` lacks `draft/`. Nothing in `draft/` is routed, linked or cited, and default search skips it;
   `hub.mjs search "<terms>" --drafts` reads it on demand.
   Promote only what a reader must see into `evidence/`, within its size caps.
+- **Deleting a raw file and dropping every citation of it is one change.** When a screenshot or PDF
+  is deleted (a history purge, `drafts prune`, a cleanup), remove its path from every document in
+  the same change. Where a sentence or table cell would be left empty, write "(image removed)" in
+  the document's own language. The only place that keeps the old path is `verification/raw-index.md`.
+  `drafts prune` lists the documents that cite what it deletes, and `lint` reports a citation of a
+  missing raw file as a navigation finding.
 - **Do not restate a decision.** The decision log defines it; every other document states the
   behaviour in its own words and cites the identifier parenthetically. Copying the rationale creates
   a second source that will drift.

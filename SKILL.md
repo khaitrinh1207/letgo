@@ -199,6 +199,12 @@ which graph, search and lint skip and which becomes prunable after 30 days (`bud
 `.gitignore` and `draft/` to `.ignore`; `doctor` fails when `draft/` is not git-ignored. Live state
 that must stay tracked is declared in `_config/project.json` `rawFileExemptions`: `[{ "path": "<hub-relative file or folder>", "reason": "<why>" }]`.
 
+Deleting a raw file (a history purge, `drafts prune`, a cleanup) and removing every citation of it
+are one change: remove the path from each document, write `(image removed)` in the document's
+language where a sentence or table cell would be empty, and keep the old path only in
+`verification/raw-index.md`. `lint` reports a citation of a missing raw file as navigation, and
+`drafts prune` lists the citing documents before it deletes.
+
 Migrating spec 5 → 6, in order:
 
 1. Re-run scaffold: it replaces the `_tools` copies and refreshes only files it generated
@@ -295,6 +301,8 @@ the question that decays without anyone noticing:
   `AGENTS.md` over 120 lines — compact by promoting, distilling, splitting at H2 and archiving,
   never by deleting history;
 - evidence cited under `/tmp` or an agent scratch directory, which no longer exists;
+- citations of raw files (`png`, `jpg`, `jpeg`, `gif`, `webp`, `pdf`) that no longer exist: a markdown
+  link or image target, or a path token, naming a deleted file (navigation, one finding per citation);
 - raw files git tracks outside `draft/` (and any it still tracks inside it), draft requests older than 30 days, a work run over 50 MB, evidence
   over 512 KB a file or 5 MB a folder, and tracked documents that cite `draft/`; `issues.md` and
   `qa.md` obey the same document budget as routed documents;

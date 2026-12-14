@@ -6,7 +6,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, readFileSy
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { checkpoint, hasHistory } from './history.mjs';
-import { contentScopes, isExemptPath, isRawOutput, RAW_DATA_EXTENSIONS, rawFileExemptions } from './rawfiles.mjs';
+import { citationCandidates, contentScopes, globMatches, isCitationScanned, isExemptPath, isRawOutput, RAW_DATA_EXTENSIONS, rawCitations, rawFileExemptions } from './rawfiles.mjs';
 
 const SCRATCH_AGE_DAYS = 14;
 const DEFAULT_HUB_BUDGET_MEGABYTES = 20;
@@ -218,9 +218,17 @@ export function pruneDrafts(hub, { apply, olderThanDays }) {
     console.log(`No draft request is older than ${limit} days.`);
     return;
   }
-  for (const draft of stale) console.log(`${draft.relative}  ${formatBytes(draft.bytes)}, untouched for ${draft.days} days`);
+  const citations = citationsOfEntries(hub, stale);
+  for (const draft of stale) {
+    console.log(`${draft.relative}  ${formatBytes(draft.bytes)}, untouched for ${draft.days} days`);
+    for (const place of citations.get(draft.relative)) console.log(`  cited by ${place}`);
+  }
+  const dropCitations = () => {
+    if ([...citations.values()].some((places) => places.length)) console.log(DROP_CITATIONS_NOTE);
+  };
   if (!apply) {
     console.log(`\n${stale.length} draft request(s) older than ${limit} days. Run hub.mjs drafts prune --apply to delete them.`);
+    dropCitations();
     return;
   }
   // Backstop: never delete anything that resolves outside the hub or outside a draft/ folder.
@@ -232,6 +240,31 @@ export function pruneDrafts(hub, { apply, olderThanDays }) {
     rmSync(target, { recursive: true, force: true });
   }
   console.log(`\nDeleted ${stale.length} draft request(s) or file(s).`);
+  dropCitations();
+}
+
+const DROP_CITATIONS_NOTE = 'Drop these citations in the same change (hub.mjs lint reports the ones left).';
+
+// Each entry's `<document>:<line>` places that cite a path inside it, from the hub's tracked
+// documents (or every document when the hub has no git), sorted by document and line.
+function citationsOfEntries(hub, entries) {
+  const root = path.resolve(hub);
+  const citations = new Map(entries.map((entry) => [entry.relative, []]));
+  const inside = (candidate, entry) => candidate === path.join(root, entry) || candidate.startsWith(path.join(root, entry) + path.sep);
+  const cites = (candidate, entry) => candidate.includes('*') ? globMatches(candidate).some((match) => inside(match, entry.relative)) : inside(candidate, entry.relative);
+  const listed = spawnSync('git', ['-C', hub, ...GIT_OPTIONS, 'ls-files', '-z'], { encoding: 'utf8', maxBuffer: 256 * MEGABYTE });
+  const documents = listed.status === 0 ? listed.stdout.split('\0').filter(Boolean) : filesUnder(hub).map((file) => toHubPath(hub, file));
+  for (const document of documents.filter(isCitationScanned).sort()) {
+    if (!existsSync(path.join(hub, document))) continue;
+    for (const { line, path: cited } of rawCitations(readFileSync(path.join(hub, document), 'utf8'))) {
+      const candidates = citationCandidates(hub, document, cited);
+      for (const entry of entries) {
+        const place = `${document}:${line}`;
+        if (candidates.some((candidate) => cites(candidate, entry)) && !citations.get(entry.relative).includes(place)) citations.get(entry.relative).push(place);
+      }
+    }
+  }
+  return citations;
 }
 
 function staleScratchDirectories(hub) {
