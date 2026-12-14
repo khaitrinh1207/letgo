@@ -220,6 +220,23 @@ test('a declared team repository whose tracked files cannot be read fails closed
   rmSync(root, { recursive: true, force: true });
 });
 
+test('a team repository whose .git exists but is broken fails closed, in both shapes', () => {
+  const missingHead = gitWorkspace();
+  rmSync(path.join(missingHead.root, 'api', '.git', 'HEAD'));
+  const danglingFile = gitWorkspace();
+  rmSync(path.join(danglingFile.root, 'api', '.git'), { recursive: true });
+  writeFileSync(path.join(danglingFile.root, 'api', '.git'), `gitdir: ${path.join(danglingFile.root, 'vanished-gitdir')}\n`);
+  for (const { root, hub } of [missingHead, danglingFile]) {
+    const before = readFileSync(path.join(root, 'api', '.mcp.json'), 'utf8');
+    const result = run(root, hub, '--write', '--force');
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(readFileSync(path.join(root, 'api', '.mcp.json'), 'utf8'), before);
+    assert.equal(existsSync(path.join(root, 'api', '.cursor', 'mcp.json')), false);
+    assert.match(result.stdout, /could not be checked against git .*; skipped/);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('an unreadable project.json makes every non-workspace root fail closed', () => {
   const { root, hub } = gitWorkspace();
   writeFileSync(path.join(hub, '_config', 'project.json'), '{ not json');

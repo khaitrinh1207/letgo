@@ -508,12 +508,12 @@ function codexOverrideWarning(hub, repository, text) {
   const named = TOO_LARGE_PATTERN.exec(text);
   const size = Buffer.byteLength(text);
   if (!named && size <= limit) return null;
-  if (named && Number(named[1]) > limit) {
-    return `${repository.path}: AGENTS.md is ${named[1]} bytes, over Codex's project_doc_max_bytes (${limit}), so AGENTS.override.md only names it instead of embedding it — ${SIZE_HINT} to embed it`;
-  }
   const workspaceBytes = fileBytes(path.join(path.dirname(hub), 'AGENTS.md'));
   const overlayBytes = fileBytes(path.join(hub, repository.overlay ?? `context/${repository.id}/overlay.md`));
   const parts = `workspace rules ${workspaceBytes}, overlay ${overlayBytes}${named ? `, AGENTS.md ${named[1]}` : ''}`;
+  if (named && Number(named[1]) > limit) {
+    return `${repository.path}: AGENTS.md is ${named[1]} bytes, over Codex's project_doc_max_bytes (${limit}), so AGENTS.override.md only names it instead of embedding it (AGENTS.override.md is ${size} bytes (${parts})) — ${SIZE_HINT} to embed it`;
+  }
   if (size > limit) return `${repository.path}: AGENTS.override.md is ${size} bytes (${parts}), over Codex's project_doc_max_bytes (${limit}) — shorten the workspace rules or the overlay, or ${SIZE_HINT}`;
   return `${repository.path}: AGENTS.override.md only names AGENTS.md because embedding it would pass Codex's project_doc_max_bytes (${limit}) (${parts}) — ${SIZE_HINT} to embed it`;
 }
@@ -618,8 +618,8 @@ export function teamRepositoryGuard(hub, repoRoot) {
   }
   const repository = (config.repositories ?? []).find((entry) => typeof entry.path === 'string' && real(path.resolve(workspace, entry.path)) === resolved);
   if (!repository || repositoryOwnership(repository) !== 'team' || !existsSync(resolved)) return null;
-  const probe = gitRun(resolved, ['rev-parse', '--is-inside-work-tree']);
-  if (probe.status !== 0 && /not a git repository/i.test(probe.stderr ?? '')) return null;
+  // Only a repository with no `.git` at all and no git above it has nothing tracked; a broken `.git` fails closed below.
+  if (!entryAt(path.join(resolved, '.git')) && gitRun(resolved, ['rev-parse', '--is-inside-work-tree']).status !== 0) return null;
   try {
     const isTracked = trackedLookup(resolved);
     const excludePath = excludeFile(resolved);

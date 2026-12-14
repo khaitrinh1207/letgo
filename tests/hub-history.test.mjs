@@ -226,6 +226,33 @@ test('checkpoint --auto commits the allowed changes, unstages only the stray raw
   assert.doesNotMatch(run(hub, 'lint').stdout, /checkpoint left out/);
 });
 
+test('checkpoint --auto treats file names literally: a stray [ab].json does not untrack a.json', () => {
+  const hub = hubFixture();
+  put(hub, 'plans/sample-feature/out/a.json', '{"n":1}');
+  spawnSync('git', ['-C', hub, 'add', '-A'], { encoding: 'utf8' });
+  spawnSync('git', ['-C', hub, 'commit', '--quiet', '-m', 'seed'], { encoding: 'utf8', env: { ...process.env, ...identity } });
+  put(hub, 'plans/sample-feature/out/a.json', '{"n":2}');
+  put(hub, 'plans/sample-feature/out/[ab].json', '{}');
+  assert.equal(run(hub, 'checkpoint', '--auto').status, 0);
+  const tracked = spawnSync('git', ['-C', hub, 'ls-files'], { encoding: 'utf8' }).stdout;
+  assert.match(tracked, /out\/a\.json/);
+  assert.doesNotMatch(tracked, /\[ab\]/);
+  assert.equal(spawnSync('git', ['-C', hub, 'show', '--format=', '--name-status', 'HEAD'], { encoding: 'utf8' }).stdout.trim(), 'M\tplans/sample-feature/out/a.json');
+});
+
+test('one --auto run that hits a secret and a stray raw file keeps both in the marker', () => {
+  const hub = hubFixture();
+  put(hub, 'plans/sample-feature/out/stray.png', 'png');
+  put(hub, 'plans/sample-feature/notes.md', `-----BEGIN ${'RSA'} PRIVATE KEY-----\n`);
+  assert.equal(run(hub, 'checkpoint', '--auto').status, 0);
+  const marker = JSON.parse(readFileSync(path.join(hub, '.git', 'letgo-checkpoint-blocked.json'), 'utf8'));
+  assert.equal(marker.secrets.length, 1);
+  assert.deepEqual(marker.rawFiles, ['plans/sample-feature/out/stray.png']);
+  const lint = run(hub, 'lint').stdout;
+  assert.match(lint, /secret-shaped/);
+  assert.match(lint, /left out 1 new raw file/);
+});
+
 test('a nested topLevelExtensions entry puts its raw files in the checkpoint scope', () => {
   const hub = hubFixture();
   put(hub, '_config/project.json', JSON.stringify({ topLevelExtensions: ['reports/proof'] }));

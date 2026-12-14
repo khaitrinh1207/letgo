@@ -16,7 +16,8 @@ const DEFAULT_EVIDENCE_FOLDER_MEGABYTES = 5;
 const LISTED_PATHS = 10;
 const DAY_MS = 86_400_000;
 const MEGABYTE = 1024 * 1024;
-const GIT_OPTIONS = ['-c', 'core.quotePath=false'];
+const GIT_OPTIONS = ['-c', 'core.quotePath=false', '--literal-pathspecs'];
+// check-ignore has no pathspecs and is not run with GIT_OPTIONS here.
 
 const ageInDays = (milliseconds) => Math.floor((Date.now() - milliseconds) / DAY_MS);
 const megabytes = (bytes) => Math.round(bytes / MEGABYTE);

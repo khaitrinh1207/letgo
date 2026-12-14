@@ -653,6 +653,7 @@ test('team: an AGENTS.md over the Codex limit is a warning with the byte count a
   const result = doctor(hub);
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stderr, /api: AGENTS\.md is 1808 bytes, over Codex's project_doc_max_bytes \(1000\)/);
+  assert.match(result.stderr, /AGENTS\.override\.md is \d+ bytes \(workspace rules \d+, overlay \d+, AGENTS\.md 1808\)/);
 });
 
 // A7: the workspace AGENTS.md reaches agents through every team overlay.
