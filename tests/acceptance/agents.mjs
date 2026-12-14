@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Real-agent acceptance, run by hand (not part of `node --test`).
+// Run it outside a Claude Code session scratchpad: Claude Code will not load instruction files there.
 // Usage: node tests/acceptance/agents.mjs [--dry-run] [--agents a,b] [--dir <path>] [--timeout <s>] | --judge <draft-dir>
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -131,7 +132,28 @@ function judgeSaved(draft) {
   process.exit(rows.every((r) => r.pass) ? 0 : 1);
 }
 if (options.judge) judgeSaved(path.resolve(options.judge));
-const workspace = path.resolve(options.dir ?? mkdtempSync(path.join(tmpdir(), 'letgo-agents-acceptance-')));
+
+// Realpath of the nearest existing ancestor plus the not-yet-created rest.
+function realTarget(target) {
+  let existing = path.resolve(target);
+  const rest = [];
+  while (!existsSync(existing)) {
+    rest.unshift(path.basename(existing));
+    existing = path.dirname(existing);
+  }
+  return path.join(realpathSync(existing), ...rest);
+}
+
+// Claude Code refuses instruction files inside a session scratchpad or a .artifact-work folder.
+function assertLoadable(dir) {
+  const segments = dir.split(path.sep);
+  const scratchpad = segments.some((segment, index) => segment === 'scratchpad' && segments.slice(0, index).some((parent) => parent.startsWith('claude')));
+  if (scratchpad || segments.includes('.artifact-work')) die(`workspace ${dir} is inside a Claude Code scratchpad or .artifact-work folder, where Claude Code will not load CLAUDE.md/AGENTS.md; use --dir <path> outside it or unset TMPDIR`);
+}
+
+const requested = options.dir ?? tmpdir();
+assertLoadable(realTarget(requested));
+const workspace = options.dir ? realTarget(options.dir) : realpathSync(mkdtempSync(path.join(tmpdir(), 'letgo-agents-acceptance-')));
 mkdirSync(workspace, { recursive: true });
 console.log(`Fixture workspace: ${workspace}`);
 const { hub, repo } = buildFixture(workspace);
