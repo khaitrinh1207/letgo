@@ -35,6 +35,8 @@ Each document answers ONE question. Write what you learned into the document tha
 question — the map is `.agents/plans/_INSTRUCTION.md` §"Where to write". Never write into whichever
 file you happened to have open, and never record the same fact twice.
 
+Write raw output (screenshots, logs, JSON, PDFs) only under a git-ignored `draft/` folder, never into tracked folders.
+
 After changing plans, tooling or skills, run `hub.mjs doctor`, `hub.mjs registry check`, and
 `graph.mjs build && hub.mjs lint`. If the hub keeps its own git history, run `hub.mjs checkpoint`
 only when the user asks; an end-of-turn hook does it only if the operator wired one.

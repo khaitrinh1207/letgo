@@ -664,6 +664,11 @@ function featureBudgetFindings(slug) {
     if (total > CONTEXT_BUDGETS.routeTokens) maintenance(`plans/${slug}: the ${intent} route loads ~${total} tokens, over ${CONTEXT_BUDGETS.routeTokens} — route only what answers the intent; the rest stays reachable through hub.mjs search`);
     for (const file of existing) if (file !== currentContext && estimatedTokens(file) > CONTEXT_BUDGETS.documentTokens) oversized.add(file);
   }
+  // issues.md and qa.md are cited, never routed, so the route loop never sees them; they still grow unbounded.
+  for (const name of ['issues.md', 'qa.md']) {
+    const log = path.join(plansDir, slug, name);
+    if (existsSync(log) && estimatedTokens(log) > CONTEXT_BUDGETS.documentTokens) oversized.add(log);
+  }
   for (const file of oversized) maintenance(`${hubRelative(file)}: ~${estimatedTokens(file)} tokens, over the ${CONTEXT_BUDGETS.documentTokens} a routed document may cost — split it at H2 into topics/`);
   return findings;
 }

@@ -40,6 +40,12 @@ Each document answers ONE question. Write what you learned into the document tha
 `plans/_INSTRUCTION.md` §"Where to write" — never into whichever file you had open, and never the
 same fact twice. Facts that disagree across two documents are worse than a fact recorded nowhere.
 
+Raw output (screenshots, logs, JSON, PDFs, throwaway notes) goes under a git-ignored `draft/` folder
+— `work/<NN>-<slug>/draft/`, `plans/<feature>/draft/` or the hub's `draft/` — never into tracked
+folders. Drafts are never routed, searched or cited, and are pruned after 30 days
+(`hub.mjs drafts prune`); promote a file a reader must see into `evidence/` (≤512 KB a file).
+`hub.mjs compact <feature>` lists raw files git still tracks; `--apply` moves them into `draft/`.
+
 After changing plans, tooling or skills:
 
 ```bash

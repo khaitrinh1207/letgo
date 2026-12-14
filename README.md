@@ -61,6 +61,11 @@ linter.
 node .agents/_tools/hub.mjs lint
 ```
 
+**Raw output stays out of git history.** Screenshots, logs, JSON and PDFs an agent produces go
+under git-ignored `draft/` folders, which search and lint skip and `hub.mjs drafts prune` clears
+after 30 days. `hub.mjs compact <feature> --apply` moves raw files git still tracks into `draft/`;
+only what a reader must see is promoted into `evidence/`, under a size cap.
+
 **Find by content, read any earlier version.** `search` ranks every hub document with BM25 and prints
 the best sections with line ranges; `checkpoint` commits the hub to its own git history (on request,
 or from an end-of-turn hook the operator chooses to wire), and `history` / `show` read any earlier state back without raw git commands.

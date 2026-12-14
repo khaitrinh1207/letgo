@@ -84,18 +84,24 @@ too; `lint` then skips its line budget, since the hub cannot shorten it.
 
 ## Search and history
 
+- Search order: 1. `rg <exact identifier> <hub or repo>` for a known name (Jira key, table,
+  decision code) — it honours .gitignore, so `draft/` is skipped; 2. `hub.mjs search "<terms>"` when
+  the words are unknown; 3. a semantic code index (such as zvec) only if the workspace already has
+  one configured — never build one as a side effect. Plain text in git stays the only source of
+  truth; any index is derived and disposable.
 - `hub.mjs search "<terms>"` — BM25 over every hub document, rebuilt in memory per call so it is
   never stale. It ranks files, prints each file's best sections as `path:start-end` with the heading
   trail and document type, and the top section in full. The hub is written in English: query with the
   words and identifiers a design document would use. `--feature`, `--page`, `--full`, `--all`
-  (archive and skill references), `--json`. Output stays under ~20 KB.
+  (archive and skill references), `--json`. Output stays under ~20 KB. `draft/` is never indexed.
 - `hub.mjs search --eval` scores retrieval against `_config/retrieval-eval.json` (recall@k, MRR,
   latency, output size). A case answers when a result is the listed file or contains its answer
   tokens, so moving or merging documents does not turn a right answer into a miss.
 - A hub under its own git repository records itself with `hub.mjs checkpoint`. An agent runs it only
   when the user asks; wiring `checkpoint --auto` to an end-of-turn hook is the operator's opt-in,
-  never an agent's own change. `compact <feature> --apply` commits too, so the same rule holds for
-  it; without `--apply` it only lists. `checkpoint` refuses live JWTs, credentialed connection
+  never an agent's own change. `compact <feature> --apply` moves tracked raw files into `draft/` and,
+  on a git hub, checkpoints; `drafts prune --apply` deletes expired drafts. An agent passes `--apply`
+  only when the user asked; without it both only list. `checkpoint` refuses live JWTs, credentialed connection
   strings, private keys, and `.env.agents`; hub secrets live in git-ignored `<hub>/.env.agents` (or `*.local.*` files).
 - `hub.mjs history [feature|path]` lists the commits that touched it (`--deleted` for removals);
   `hub.mjs show <hash> [path]` prints a file as it was, paged and line-numbered, resolving a file
@@ -157,6 +163,14 @@ and verifies project-specific actions.
 
 Every feature uses `feature.yml` as the machine source for lifecycle, context routes, scoped code
 revisions, deliverables, and per-environment evidence. The registry is a generated summary.
+
+Raw agent output (screenshots, logs, JSON, PDFs) never enters tracked folders: it goes under a
+git-ignored `draft/` (`work/<NN>-<slug>/draft/`, `plans/<feature>/draft/` or the hub's `draft/`),
+which graph, search and lint skip and which is pruned after 30 days. Only what a reader must see is
+promoted into `evidence/` (≤512 KB a file, ≤5 MB a folder). `scaffold.mjs` writes `draft/` and
+`.sdd/` to `.gitignore`; `doctor` fails when `draft/` is not ignored. Migrating spec 5 → 6: add
+`draft/` to `.gitignore`, run `hub.mjs compact <feature>` as a dry run per feature, and apply it only
+when the user asks.
 
 Environments are the hub's own: `_config/project.json` `environments` lists them in promotion order,
 each `{ "id": "<lowercase id>" }`, exactly one marked `"production": true`. An empty list keeps the
@@ -240,6 +254,9 @@ the question that decays without anyone noticing:
   `AGENTS.md` over 120 lines — compact by promoting, distilling, splitting at H2 and archiving,
   never by deleting history;
 - evidence cited under `/tmp` or an agent scratch directory, which no longer exists;
+- raw files git tracks outside `draft/`, drafts older than 30 days, a work run over 50 MB, evidence
+  over 512 KB a file or 5 MB a folder, and tracked documents that cite `draft/`; `issues.md` and
+  `qa.md` obey the same document budget as routed documents;
 - a hub under git that stopped recording: a refused checkpoint, or changes uncommitted for 24 hours.
 
 `archive/` and `plans/_*` are excluded: retired rounds are history, and history is allowed to point
@@ -276,6 +293,7 @@ node <hub>/_tools/hub.mjs doctor
 node <hub>/_tools/hub.mjs registry check
 node <hub>/_tools/graph.mjs build          # rewrites _graph.json
 node <hub>/_tools/hub.mjs lint             # reads _graph.json, so build first
+node <hub>/_tools/hub.mjs drafts prune     # dry run; --apply deletes expired drafts, only on request
 node <hub>/_tools/hub.mjs search --eval     # retrieval quality, when _config/retrieval-eval.json exists
 node <hub>/_tools/sync-skill-bridges.mjs   # dry run; --write creates the bridges
 node <hub>/_tools/sync-agents.mjs          # dry run; --write applies the MCP configuration

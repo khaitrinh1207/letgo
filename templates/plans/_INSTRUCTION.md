@@ -1,6 +1,6 @@
 # Plans authoring contract
 
-> `_SPEC_VERSION: 5`
+> `_SPEC_VERSION: 6`
 
 Plans are the durable feature context and delivery ledger. Agents read them through an explicit
 intent route instead of recursively loading a feature directory.
@@ -56,6 +56,8 @@ to have open, and never the same fact twice.
 | A defect or open question | `issues.md` | not routed — cite it, do not copy it |
 | A failed approach — what was tried and why it did not work | `issues.md`, section "Failed approaches"; compaction never removes it | not routed — cite it |
 | An approved plan | `work/<NN>-<slug>/plan.md`; hub-level work: `plans/_<topic>-plan.md` | not routed — cite it |
+| Per-request scratch: screenshots, logs, JSON, PDFs, temporary explanations or briefings, throwaway notes | `draft/<YYYY-MM-DD>-<request-slug>/` — inside the run (`work/<NN>-<slug>/draft/`), the feature (`plans/<feature>/draft/`) or, when tied to no feature, the hub (`draft/`); git-ignored, pruned 30 days after its last change | never routed or cited; promote what stays true into its owning document and what a reader must see into `evidence/` |
+| A screenshot, log excerpt or file a reader must see to trust a claim | `evidence/` next to the document that cites it (≤512 KB a file, ≤5 MB a folder) | cited from its document |
 
 A project may add rows for its own document kinds; it may not move a fact out of the document that
 owns it. Rules that follow from this:
@@ -64,6 +66,10 @@ owns it. Rules that follow from this:
   `work/<NN>-<slug>/.sdd/`, which the hub's git ignores. When the run ends, its task reports and
   rulings move next to `plan.md`, `.sdd/` is deleted, and distilled facts move into the owning
   documents above.
+- **Raw output goes to `draft/`, never into tracked folders.** Screenshots, logs, JSON and PDFs an
+  agent produces are written under a git-ignored `draft/` (see the scratch row above); `doctor`
+  fails when `.gitignore` lacks `draft/`. Nothing in `draft/` is routed, searched, linked or cited.
+  Promote only what a reader must see into `evidence/`, within its size caps.
 - **Do not restate a decision.** The decision log defines it; every other document states the
   behaviour in its own words and cites the identifier parenthetically. Copying the rationale creates
   a second source that will drift.
@@ -135,11 +141,26 @@ When `lint` reports a document over its budget, apply these steps in order until
 5. **Prune** — only with owner approval. Git history keeps the text; `hub.mjs history` and
    `hub.mjs show` read it back.
 
-Raw verification output (logs, JSON, CSV, text, screenshots) older than 14 days leaves the working
-tree for history; the scripts, fixtures and QC tools that reproduce it stay.
-`node .agents/_tools/hub.mjs compact <feature> --apply` commits it, removes it, and appends to
-`verification/raw-index.md` each file and the commit to read it from. Because it commits, run
-`--apply` only when the user asks; without it the command only lists. `lint` reports what is due,
-run scratch (`.sdd/`) left untouched for 14 days, and a hub past its storage budget
-(`_config/project.json` → `budgets.hubMegabytes`, 20 MB when unset).
+Raw verification output (logs, JSON, CSV, text, screenshots, PDFs) must not stay tracked by git;
+the scripts, fixtures and QC tools that reproduce it stay.
+`node .agents/_tools/hub.mjs compact <feature>` lists the raw files git tracks outside `draft/`.
+With `--apply` it moves them into the nearest git-ignored `draft/` (untracking any already there),
+appends to `verification/raw-index.md` each file and the last commit that held it, and records a
+checkpoint only when the hub is a git repository. Because it changes the tree, run `--apply` only
+when the user asks. `node .agents/_tools/hub.mjs drafts prune [--older-than <days>]` lists the
+`draft/` folders untouched for 30 days (`_config/project.json` → `budgets.draftDays`); `--apply`
+deletes exactly those, and only on the user's request.
+
+`lint` reports tracked raw files, drafts past their lifetime, a work run over 50 MB
+(`budgets.workRunMegabytes`), evidence over 512 KB a file or 5 MB a folder
+(`budgets.evidenceFileKilobytes`, `budgets.evidenceFolderMegabytes`), run scratch (`.sdd/`) left
+untouched for 14 days, and a hub past its storage budget (`budgets.hubMegabytes`, 20 MB when
+unset; `draft/` is not counted). `issues.md` and `qa.md` are unrouted but obey the same 8,000-token
+document budget: split them at H2 into `topics/`.
+
+## Migrating 5 → 6
+
+Add `draft/` to the hub's `.gitignore` (`doctor` prints the line when it is missing), then run
+`hub.mjs compact <feature>` without `--apply` for each feature and review the list. Apply it only
+when the user asks.
 

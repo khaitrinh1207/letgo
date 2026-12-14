@@ -279,3 +279,15 @@ test('when antigravity is enabled and AGENTS.override.md exists, GEMINI.md must 
   const ok = run(hub, 'doctor');
   assert.equal(ok.status, 0, ok.stderr);
 });
+
+test('lint reports issues.md and qa.md over the document budget', () => {
+  const { hub } = workspaceFixture({
+    files: {
+      'plans/sample-feature/issues.md': `# Issues\n\n${'x'.repeat(40_000)}\n`,
+      'plans/sample-feature/qa.md': `# Decisions\n\n${'y'.repeat(40_000)}\n`,
+    },
+  });
+  const output = lint(hub);
+  assert.match(output, /issues\.md: ~10\d{3} tokens, over the 8000 a routed document may cost — split it at H2 into topics\//);
+  assert.match(output, /qa\.md: ~10\d{3} tokens, over the 8000/);
+});
