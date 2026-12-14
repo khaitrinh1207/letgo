@@ -66,8 +66,9 @@ const usage = `Usage: hub.mjs [--hub PATH] <command>
                           outside draft/; --apply moves it into the nearest git-ignored draft/
                           and lists each move in verification/raw-index.md. Scripts stay.
   drafts prune [--older-than <days>] [--apply]
-                          List draft/ requests (folders or loose files) untouched longer than the limit (default
-                          budgets.draftDays, 30) with their size; --apply deletes exactly those.
+                          List draft requests (folders or loose files) untouched longer than
+                          the limit (default budgets.draftDays, 30) with their size; --apply
+                          deletes exactly those.
 
 Hub selection is fail-closed: --hub, else the hub this tool was installed into, else the
 nearest .agents above the working directory. It never guesses when none of those resolve.`;

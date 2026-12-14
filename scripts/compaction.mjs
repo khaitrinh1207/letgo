@@ -2,7 +2,7 @@
 // expire, compact moves tracked raw files there, and lint reports what has outgrown its budget.
 // A draft is deleted for good after its lifetime, so only promoted evidence outlives it.
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { checkpoint, hasHistory } from './history.mjs';
@@ -180,10 +180,11 @@ const formatBytes = (bytes) => bytes >= MEGABYTE ? `${(bytes / MEGABYTE).toFixed
 // Deletes only the draft/ entries staleDrafts lists (request folders and loose files); the draft/
 // folder itself and everything else in the hub are untouched.
 export function pruneDrafts(hub, { apply, olderThanDays }) {
-  const stale = staleDrafts(hub, olderThanDays);
+  const { stale, nested } = scanDrafts(hub, olderThanDays);
   const limit = olderThanDays ?? budgets(hub).draftDays;
+  for (const draft of nested) console.log(`${draft.relative}  holds a nested repository, not pruned (untouched for ${draft.days} days) — remove it by hand`);
   if (!stale.length) {
-    console.log(`No draft/ folder is older than ${limit} days.`);
+    console.log(`No draft request is older than ${limit} days.`);
     return;
   }
   for (const draft of stale) console.log(`${draft.relative}  ${formatBytes(draft.bytes)}, untouched for ${draft.days} days`);
@@ -191,8 +192,15 @@ export function pruneDrafts(hub, { apply, olderThanDays }) {
     console.log(`\n${stale.length} draft request(s) older than ${limit} days. Run hub.mjs drafts prune --apply to delete them.`);
     return;
   }
-  for (const draft of stale) rmSync(path.join(hub, draft.relative), { recursive: true, force: true });
-  console.log(`\nDeleted ${stale.length} draft request(s).`);
+  // Backstop: never delete anything that resolves outside the hub or outside a draft/ folder.
+  const hubReal = realpathSync(hub);
+  for (const draft of stale) {
+    const target = path.join(hub, draft.relative);
+    const real = realpathSync(target);
+    if (!isDraftPath(draft.relative) || !real.startsWith(hubReal + path.sep)) throw new Error(`Refusing to delete ${draft.relative}: it resolves outside the hub's draft/ folders`);
+    rmSync(target, { recursive: true, force: true });
+  }
+  console.log(`\nDeleted ${stale.length} draft request(s) or file(s).`);
 }
 
 function staleScratchDirectories(hub) {
@@ -247,7 +255,7 @@ function trackedFiles(hub, scopes) {
 function contentScopes(hub) {
   const config = path.join(hub, '_config', 'project.json');
   const declared = existsSync(config) ? JSON.parse(readFileSync(config, 'utf8')).topLevelExtensions ?? [] : [];
-  return ['plans', ...declared.filter((name) => typeof name === 'string' && name)];
+  return ['plans', 'draft', ...declared.filter((name) => typeof name === 'string' && name)];
 }
 
 const isRawOutput = ({ relative }) => RAW_DATA_EXTENSIONS.has(path.extname(relative).toLowerCase())
@@ -272,28 +280,52 @@ function draftFolders(hub) {
   };
   const plans = path.join(hub, 'plans');
   if (existsSync(plans)) walk(plans);
+  // lstat: a symlinked hub-root draft/ would point prune at files outside the hub.
   const rootDraft = path.join(hub, 'draft');
-  if (existsSync(rootDraft) && statSync(rootDraft).isDirectory() && !isOutsideHubContent(rootDraft)) found.push(rootDraft);
+  const rootStat = lstatSync(rootDraft, { throwIfNoEntry: false });
+  if (rootStat && !rootStat.isSymbolicLink() && rootStat.isDirectory() && !isOutsideHubContent(rootDraft)) found.push(rootDraft);
   return found;
 }
 
-// One entry per immediate child of a draft/ (a request folder, or a loose file), aged by its newest
-// file, because creating a directory stamps it with the current time. An old request is therefore
-// pruned while the same draft/ keeps receiving new ones.
-export function staleDrafts(hub, olderThanDays) {
-  const limit = olderThanDays ?? budgets(hub).draftDays;
+// Every file and directory under a root, nested repositories and their `.git` included.
+function everythingUnder(root) {
   const found = [];
+  const walk = (directory) => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const full = path.join(directory, entry.name);
+      found.push({ full, name: entry.name, directory: entry.isDirectory(), file: entry.isFile() });
+      if (entry.isDirectory()) walk(full);
+    }
+  };
+  walk(root);
+  return found;
+}
+
+// INVARIANT: one entry per child of a draft/, aged by its newest file (a directory's own mtime
+// is not reliable). A request holding a nested repository is never in `stale`; it goes to `nested`,
+// aged with every file counted.
+function scanDrafts(hub, olderThanDays) {
+  const limit = olderThanDays ?? budgets(hub).draftDays;
+  const stale = [];
+  const nested = [];
   for (const folder of draftFolders(hub)) {
     for (const entry of readdirSync(folder, { withFileTypes: true })) {
       const full = path.join(folder, entry.name);
-      if (entry.isDirectory() ? isOutsideHubContent(full) : !entry.isFile()) continue;
-      const files = (entry.isDirectory() ? filesUnder(full) : [full]).map((file) => statSync(file));
-      const newest = files.length ? Math.max(...files.map((stat) => stat.mtimeMs)) : statSync(full).mtimeMs;
-      if (ageInDays(newest) > limit) found.push({ relative: toHubPath(hub, full), kind: entry.isDirectory() ? 'request' : 'file', days: ageInDays(newest), bytes: files.reduce((sum, stat) => sum + stat.size, 0) });
+      if (!entry.isDirectory() && !entry.isFile()) continue;
+      const inside = entry.isDirectory() ? everythingUnder(full) : [];
+      const hasRepository = inside.some((item) => item.name === '.git') || (entry.isDirectory() && entry.name === '.git');
+      const stats = (entry.isDirectory() ? inside.filter((item) => item.file).map((item) => item.full) : [full]).map((file) => statSync(file));
+      const newest = stats.length ? Math.max(...stats.map((stat) => stat.mtimeMs)) : statSync(full).mtimeMs;
+      if (ageInDays(newest) <= limit) continue;
+      const item = { relative: toHubPath(hub, full), kind: entry.isDirectory() ? 'request' : 'file', days: ageInDays(newest), bytes: stats.reduce((sum, stat) => sum + stat.size, 0) };
+      (hasRepository ? nested : stale).push(item);
     }
   }
-  return found;
+  return { stale, nested };
 }
+
+export const staleDrafts = (hub, olderThanDays) => scanDrafts(hub, olderThanDays).stale;
+export const nestedRepositoryDrafts = (hub, olderThanDays) => scanDrafts(hub, olderThanDays).nested;
 
 const listPaths = (paths) => paths.slice(0, LISTED_PATHS).join(', ') + (paths.length > LISTED_PATHS ? ` and ${paths.length - LISTED_PATHS} more` : '');
 
@@ -342,9 +374,12 @@ export function storageFindings(hub, slugs) {
     maintenance(`plans/${slug}: ${own.length} raw file(s) tracked by git (${megabytes(bytes)} MB), they belong in draft/ — hub.mjs compact ${slug} --apply moves them: ${listPaths(own.map((file) => file.relative))}`);
   }
   const loose = tracked.filter(({ relative }) => !inFeature.has(relative));
-  if (loose.length) maintenance(`${loose.length} raw file(s) tracked by git outside any feature, they belong in draft/: ${listPaths(loose.map((file) => file.relative))}`);
+  if (loose.length) maintenance(`${loose.length} raw file(s) tracked by git outside any feature, they belong in draft/ and hub.mjs compact cannot reach them; untrack each with git rm --cached <path> (the file stays on disk): ${listPaths(loose.map((file) => file.relative))}`);
   for (const draft of staleDrafts(hub)) {
     maintenance(`${draft.relative}: draft ${draft.kind} untouched for ${draft.days} days (${megabytes(draft.bytes)} MB) — hub.mjs drafts prune lists what expired, --apply deletes it`);
+  }
+  for (const draft of nestedRepositoryDrafts(hub)) {
+    maintenance(`${draft.relative}: draft request holds a nested repository, not pruned (untouched for ${draft.days} days) — remove it by hand`);
   }
   for (const message of evidenceFindings(hub, limits)) maintenance(message);
   for (const message of workRunFindings(files, limits)) maintenance(message);

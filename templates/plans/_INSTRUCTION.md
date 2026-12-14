@@ -149,8 +149,9 @@ With `--apply` it moves the first into the nearest git-ignored `draft/` and untr
 appends to `verification/raw-index.md` each file and the last commit that held it, and records a
 checkpoint only when the hub is a git repository. Because it changes the tree, run `--apply` only
 when the user asks. `node .agents/_tools/hub.mjs drafts prune [--older-than <days>]` lists the
-`draft/` folders untouched for 30 days (`_config/project.json` → `budgets.draftDays`); `--apply`
-deletes exactly those, and only on the user's request.
+draft requests (request folders or loose files in any `draft/`), each aged by its newest file, that
+are untouched for 30 days (`_config/project.json` → `budgets.draftDays`); `--apply` deletes exactly
+those, and only on the user's request.
 
 `lint` reports tracked raw files, drafts past their lifetime, a work run over 50 MB
 (`budgets.workRunMegabytes`), evidence over 512 KB a file or 5 MB a folder

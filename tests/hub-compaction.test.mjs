@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -136,7 +136,7 @@ test('a file moved into draft/ is aged from the move, not from its old mtime', (
   assert.equal(run(hub, 'compact', 'sample-feature', '--apply').status, 0);
   const dry = run(hub, 'drafts', 'prune');
   assert.equal(dry.status, 0, dry.stderr);
-  assert.match(dry.stdout, /^No draft\/ folder is older than 30 days\./);
+  assert.match(dry.stdout, /^No draft request is older than 30 days\./);
   assert.ok(existsSync(path.join(hub, 'plans/sample-feature/work/01-r/draft/qc/shot.png')));
 });
 
@@ -211,6 +211,46 @@ test('staleDrafts ages each request folder separately and prune deletes only the
   assert.equal(existsSync(path.join(hub, 'draft/2026-10-02-hub-request')), false);
   assert.equal(existsSync(path.join(hub, 'draft/loose-old.txt')), false);
   assert.ok(existsSync(path.join(hub, draft, '2026-12-13-new-request/c.png')));
+});
+
+test('a symlinked hub-level draft/ is not listed and its target survives --apply', () => {
+  const hub = hubFixture();
+  const outside = mkdtempSync(path.join(tmpdir(), 'letgo-outside-'));
+  write(outside, 'old-request/keep.txt', 'keep', { ageDays: 90 });
+  symlinkSync(outside, path.join(hub, 'draft'));
+  const dry = run(hub, 'drafts', 'prune');
+  assert.doesNotMatch(dry.stdout, /old-request/);
+  assert.equal(run(hub, 'drafts', 'prune', '--apply').status, 0);
+  assert.ok(existsSync(path.join(outside, 'old-request/keep.txt')));
+});
+
+test('a request holding a nested repository is reported, never deleted', () => {
+  const hub = hubFixture();
+  const request = 'plans/sample-feature/draft/2026-09-01-clone';
+  write(hub, `${request}/old.png`, 'png', { ageDays: 104 });
+  write(hub, `${request}/clone/.git/HEAD`, 'ref', { ageDays: 104 });
+  write(hub, `${request}/clone/fresh-work.md`, 'new');
+  write(hub, 'plans/sample-feature/draft/2026-09-02-stale/a.png', 'png', { ageDays: 60 });
+  write(hub, `${request}-old/clone/.git/HEAD`, 'ref', { ageDays: 104 });
+  const dry = run(hub, 'drafts', 'prune');
+  assert.doesNotMatch(dry.stdout, /2026-09-01-clone .*untouched/);
+  assert.match(dry.stdout, /2026-09-01-clone-old {2}holds a nested repository, not pruned/);
+  assert.doesNotMatch(dry.stdout, /2026-09-01-clone {2}holds/, 'a request with a fresh file is not old');
+  assert.equal(run(hub, 'drafts', 'prune', '--apply').status, 0);
+  assert.ok(existsSync(path.join(hub, request, 'clone/fresh-work.md')));
+  assert.ok(existsSync(path.join(hub, `${request}-old/clone/.git/HEAD`)));
+  assert.equal(existsSync(path.join(hub, 'plans/sample-feature/draft/2026-09-02-stale')), false);
+  assert.match(lintOutput(hub), /2026-09-01-clone-old: draft request holds a nested repository, not pruned/);
+});
+
+test('lint reports a raw file tracked in the hub-level draft/ with a git rm --cached hint', () => {
+  const hub = hubFixture();
+  write(hub, 'draft/2026-12-01-q/shot.png', 'png');
+  commitAll(hub);
+  write(hub, '.gitignore', 'draft/\n');
+  const output = lintOutput(hub);
+  assert.match(output, /draft\/2026-12-01-q\/shot\.png/);
+  assert.match(output, /git rm --cached <path>/);
 });
 
 test('drafts prune --older-than overrides the default limit', () => {

@@ -146,6 +146,17 @@ test('search excludes draft/ by default and --drafts finds it with request and a
   assert.match(run(hub, 'search', 'zeppelin', '--drafts').stdout, /\(draft; request 2026-12-01-explain-x; 3 days old\)/);
 });
 
+test('a draft hit is aged by its request newest file, the same rule as prune', () => {
+  const hub = hubFixture();
+  const request = 'draft/2026-11-01-q';
+  write(hub, `${request}/notes.md`, '# Scratch\n\nThe gyroscope drift.\n');
+  write(hub, `${request}/run.log`, 'fresh\n');
+  const old = new Date(Date.now() - 30 * 86_400_000);
+  utimesSync(path.join(hub, request, 'notes.md'), old, old);
+  const hit = JSON.parse(run(hub, 'search', 'gyroscope', '--drafts', '--json').stdout).hits[0];
+  assert.equal(hit.ageDays, 0);
+});
+
 test('--drafts searches only drafts, including the hub-level draft/', () => {
   const hub = hubFixture();
   write(hub, 'draft/2026-12-02-q/a.md', '# Scratch\n\nThe quasar probe notes.\n');

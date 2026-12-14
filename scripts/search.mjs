@@ -55,6 +55,24 @@ const draftRequest = (relative) => {
   const at = segments.indexOf('draft');
   return at + 2 < segments.length ? segments[at + 1] : null;
 };
+function newestModified(directory) {
+  let newest = 0;
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    const full = path.join(directory, entry.name);
+    if (entry.isDirectory()) newest = Math.max(newest, newestModified(full));
+    else if (entry.isFile()) newest = Math.max(newest, statSync(full).mtimeMs);
+  }
+  return newest;
+}
+
+// Same rule as `drafts prune`: a request is as old as its newest file.
+function draftAgeDays(hub, entry) {
+  const request = draftRequest(entry.relative);
+  const segments = draftSegments(entry.relative);
+  const newest = request ? newestModified(path.join(hub, ...segments.slice(0, segments.indexOf('draft') + 2))) : entry.modified.getTime();
+  return Math.floor((Date.now() - (newest || entry.modified.getTime())) / DAY_MS);
+}
+
 const documentType = (relative) => (isDraft(relative) ? 'draft' : DOCUMENT_TYPES.find(([pattern]) => pattern.test(relative))?.[1] ?? 'document');
 
 // U+0111 (d with stroke) has no Unicode decomposition, so NFD diacritic removal never folds it to d.
@@ -211,7 +229,7 @@ export async function buildIndex(hub, { includeAll = false, feature, drafts = fa
   }
   if (!feature && !drafts) for (const entry of registryDocuments(hub)) store(entry);
   database.exec('COMMIT');
-  return { database, catalog, lifecycles: featureLifecycles(hub) };
+  return { database, catalog, hub, lifecycles: featureLifecycles(hub) };
 }
 
 // Every term is quoted: FTS5 reads `etl-worker` as a column filter, `D44:` as a column name and a
@@ -269,7 +287,7 @@ export function searchIndex(index, query, { page = 1, perPage = DEFAULT_FILES_PE
   const pageHits = ranked.slice((page - 1) * perPage, page * perPage);
   const hits = pageHits.map((row, offset) => {
     const entry = index.catalog.get(row.relative);
-    const draft = isDraft(entry.relative) ? { request: draftRequest(entry.relative), ageDays: Math.floor((Date.now() - entry.modified.getTime()) / DAY_MS) } : {};
+    const draft = isDraft(entry.relative) ? { request: draftRequest(entry.relative), ageDays: draftAgeDays(index.hub, entry) } : {};
     return {
       rank: (page - 1) * perPage + offset + 1,
       key: row.relative,
