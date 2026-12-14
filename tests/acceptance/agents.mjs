@@ -122,7 +122,7 @@ function judgeSaved(draft) {
   const rows = saved.rows.map((row) => {
     const raw = readFileSync(path.join(draft, `${row.agent}-${row.repo}.txt`), 'utf8');
     const reasons = /timed out|not installed|^exit /.test(row.reason) ? [row.reason] : checkAnswer(row.repo, raw.split('\n--- stderr ---\n')[0], '', '');
-    if (row.reason.includes('git status changed')) reasons.push('git status changed (from original run)');
+    if (row.reason.includes('git status changed') && !reasons.some((reason) => reason.includes('git status changed'))) reasons.push('git status changed (from original run)');
     return { ...row, pass: reasons.length === 0, reason: reasons.join('; ') || 'ok' };
   });
   const table = ['| agent | repo | result | reason |', '| --- | --- | --- | --- |', ...rows.map((r) => `| ${r.agent} | ${r.repo} | ${r.pass ? 'pass' : 'fail'} | ${r.reason.replaceAll('|', '/')} |`)].join('\n');
@@ -179,7 +179,8 @@ if (options.dryRun) {
 }
 
 const date = new Date().toISOString().slice(0, 10);
-const draft = path.join(hub, 'draft', `${date}-agents-acceptance`);
+const clock = new Date().toTimeString().slice(0, 5).replace(':', '');
+const draft = path.join(hub, 'draft', `${date}-agents-acceptance-${clock}`);
 mkdirSync(draft, { recursive: true });
 const rows = [];
 for (const item of plan) {
