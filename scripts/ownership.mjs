@@ -87,6 +87,8 @@ function repositoryContext(hub, repoId, overlay) {
     codexMaxBytes: agents.codexProjectDocMaxBytes ?? CODEX_DEFAULT_MAX_BYTES,
     tracked: trackedPaths(root),
     exclude: excludeFile(root),
+    // Exclude patterns are anchored at the git top level, which may sit above the repository path.
+    gitPrefix: git(root, ['rev-parse', '--show-prefix']).trim(),
   };
 }
 
@@ -171,7 +173,7 @@ function codexOverrideContent(context, overlayRef, text) {
 }
 
 function planExclude(context, rel) {
-  const line = `/${rel}`;
+  const line = `/${context.gitPrefix}${rel}`;
   if (existsSync(context.exclude) && readFileSync(context.exclude, 'utf8').split('\n').includes(line)) return [];
   return [{ kind: 'exclude', path: display(context, repoFile(context, rel)), file: context.exclude, content: line, reason: `add ${line} to ${display(context, context.exclude)}` }];
 }

@@ -291,6 +291,23 @@ test('a worktree is wired in place and excluded in the common git directory', ()
   assert.equal(git(worktree, 'status', '--porcelain'), '');
 });
 
+test('a repository inside a larger git repository is excluded relative to the git top level', () => {
+  const { workspace, hub } = ownershipWorkspace();
+  const mono = path.join(workspace, 'mono');
+  mkdirSync(path.join(mono, 'api'), { recursive: true });
+  git(mono, 'init', '-q');
+  writeFileSync(path.join(mono, 'api', 'AGENTS.md'), PROJECT_RULES);
+  git(mono, 'add', '--', 'api/AGENTS.md');
+  git(mono, 'commit', '-q', '-m', 'initial');
+  symlinkSync('../../.agents', path.join(mono, 'api', '.agents'));
+  writeFileSync(path.join(hub, '_config', 'project.json'), JSON.stringify({ repositories: [{ id: 'api', path: 'mono/api' }] }));
+  apply(hub, 'team');
+  assert.ok(existsSync(path.join(mono, 'api', 'CLAUDE.local.md')));
+  assert.ok(excludeLines(mono).includes('/api/CLAUDE.local.md'));
+  assert.equal(git(mono, 'status', '--porcelain', '--', 'api/CLAUDE.local.md', 'api/AGENTS.override.md', 'api/GEMINI.md', 'api/.opencode'), '');
+  assert.deepEqual(planOwnership(hub, 'api', 'team').filter((action) => action.kind !== 'skip'), []);
+});
+
 test('a missing overlay source is created in the hub before it is copied', () => {
   const { hub, repo } = ownershipWorkspace({ overlay: null });
   const actions = planOwnership(hub, 'api', 'team');
