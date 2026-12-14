@@ -1,12 +1,11 @@
 // Storage side of the hub's budgets: raw verification data leaves the working tree once it is
 // history, and lint reports what has outgrown its budget. Git keeps every byte, so nothing is lost.
 
-import { existsSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { checkpoint, hasHistory } from './history.mjs';
 
-const RAW_AGE_DAYS = 14;
 // Captured output only. Scripts, request fixtures and QC tools stay in the tree, because they are
 // how the evidence is reproduced.
 const RAW_DATA_EXTENSIONS = new Set(['.json', '.jsonl', '.ndjson', '.log', '.txt', '.csv', '.tsv', '.out', '.err', '.exit', '.har', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.pdf', '.mp4', '.webm', '.zip']);
@@ -64,26 +63,6 @@ function filesUnder(root) {
   return found;
 }
 
-function rawVerificationFiles(hub, slug) {
-  return filesUnder(path.join(hub, 'plans', slug, 'verification'))
-    .filter((file) => RAW_DATA_EXTENSIONS.has(path.extname(file).toLowerCase()))
-    .map((file) => ({ file, relative: toHubPath(hub, file), stat: statSync(file) }))
-    .filter(({ stat }) => ageInDays(stat.mtimeMs) > RAW_AGE_DAYS)
-    .map(({ file, relative, stat }) => ({ file, relative, bytes: stat.size }));
-}
-
-// A file is removed only when the commit holds exactly the bytes on disk; anything git ignores or
-// that changed after the checkpoint stops the whole compaction before a single file is deleted.
-function assertCommitted(hub, candidates) {
-  for (const candidate of candidates) {
-    const committed = spawnSync('git', ['-C', hub, ...GIT_OPTIONS, 'rev-parse', '--verify', '--quiet', `HEAD:${candidate.relative}`], { encoding: 'utf8' });
-    if (committed.status !== 0) throw new Error(`${candidate.relative} is not in the hub history (git ignores it?), so compaction removed nothing.`);
-    if (committed.stdout.trim() !== git(hub, ['hash-object', candidate.file])) {
-      throw new Error(`${candidate.relative} changed after the checkpoint, so compaction removed nothing.`);
-    }
-  }
-}
-
 function removeEmptyParents(file, stopAt) {
   for (let directory = path.dirname(file); directory.startsWith(stopAt) && directory !== stopAt; directory = path.dirname(directory)) {
     if (readdirSync(directory).length) return;
@@ -91,58 +70,98 @@ function removeEmptyParents(file, stopAt) {
   }
 }
 
-function indexSection({ slug, commit, candidates }) {
-  const verification = `plans/${slug}/verification/`;
-  const rows = candidates.map((candidate) => `| \`${candidate.relative.slice(verification.length)}\` | ${candidate.bytes} |`);
-  return [
-    `## ${candidates.length} raw file(s) moved into history on ${new Date().toISOString().slice(0, 10)}`,
-    '',
-    `Read at commit \`${commit}\`; paths are relative to \`${verification}\`.`,
-    '',
-    '```bash',
-    `node .agents/_tools/hub.mjs show ${commit} ${verification}<file>                  # numbered, paged`,
-    `node .agents/_tools/hub.mjs show ${commit} ${verification}<file> --out /tmp/<file>  # exact bytes`,
-    '```',
-    '',
-    '| File | Bytes |',
-    '|---|---|',
-    ...rows,
-    '',
-  ].join('\n');
+// plans/<slug>/work/<NN>-<name>/<rest> keeps its draft inside the run; anything else under a feature
+// gets the feature-level draft/.
+export function draftTarget(relative) {
+  const run = relative.match(/^(plans\/[^/]+\/work\/\d+-[^/]+)\/(.+)$/);
+  if (run) return `${run[1]}/draft/${run[2]}`;
+  const feature = relative.match(/^(plans\/[^/]+)\/(.+)$/);
+  if (!feature) throw new Error(`${relative} is not under a feature in plans/`);
+  return `${feature[1]}/draft/${feature[2]}`;
 }
 
-function appendToIndex(hub, slug, section) {
+// Tracked raw files per git; without git the working tree is the only record, so scan it. A file
+// already inside draft/ stays where it is.
+function rawCandidates(hub, slug) {
+  const found = hasHistory(hub)
+    ? trackedRawFiles(hub, slug)
+    : filesUnder(path.join(hub, 'plans', slug)).map((file) => ({ relative: toHubPath(hub, file), bytes: statSync(file).size })).filter(isRawOutput);
+  return found
+    .filter(({ relative }) => !isDraftPath(relative))
+    .map(({ relative, bytes }) => ({ relative, bytes, file: path.join(hub, relative), target: draftTarget(relative) }));
+}
+
+function lastCommitHolding(hub, relative) {
+  if (!hasHistory(hub)) return '-';
+  try {
+    return git(hub, ['log', '-1', '--format=%h', '--', relative]) || '-';
+  } catch {
+    return '-';
+  }
+}
+
+function appendToIndex(hub, slug, candidates) {
   const index = path.join(hub, 'plans', slug, 'verification', 'raw-index.md');
-  const header = '# Raw verification data kept in hub history\n\nRaw files older than 14 days leave the working tree so the hub stays small; git history keeps\nthem byte for byte. Each section names the commit to read them from.\n';
+  const header = `# Raw verification data moved to draft/\n\nRaw files moved to git-ignored draft/; the last commit holding each is listed; draft/ is pruned after ${budgets(hub).draftDays} days.\n`;
   const current = existsSync(index) ? readFileSync(index, 'utf8').replace(/\n*$/, '\n') : header;
+  const section = [
+    `## ${candidates.length} raw file(s) moved on ${new Date().toISOString().slice(0, 10)}`,
+    '',
+    '| Old path | New draft path | Last commit holding it |',
+    '|---|---|---|',
+    ...candidates.map((candidate) => `| \`${candidate.relative}\` | \`${candidate.target}\` | ${candidate.commit} |`),
+    '',
+  ].join('\n');
+  mkdirSync(path.dirname(index), { recursive: true });
   writeFileSync(index, `${current}\n${section}`);
 }
 
 export function compact(hub, slug, { apply }) {
   if (!slug || !existsSync(path.join(hub, 'plans', slug, 'feature.yml'))) throw new Error('compact requires a feature: hub.mjs compact <feature> [--apply]');
-  const candidates = rawVerificationFiles(hub, slug);
+  const candidates = rawCandidates(hub, slug);
   if (!candidates.length) {
-    console.log(`plans/${slug}/verification holds no raw file older than ${RAW_AGE_DAYS} days.`);
+    console.log(`plans/${slug} holds no raw file outside draft/.`);
     return;
   }
   const total = candidates.reduce((sum, candidate) => sum + candidate.bytes, 0);
   if (!apply) {
-    for (const candidate of candidates) console.log(`${candidate.relative}  ${candidate.bytes} B`);
-    console.log(`\n${candidates.length} raw file(s), ${total} B, older than ${RAW_AGE_DAYS} days. Run hub.mjs compact ${slug} --apply to move them into history.`);
+    for (const candidate of candidates) console.log(`${candidate.relative} → ${candidate.target}  ${candidate.bytes} B`);
+    console.log(`\n${candidates.length} raw file(s), ${total} B. Run hub.mjs compact ${slug} --apply to move them into draft/.`);
     return;
   }
-  if (!hasHistory(hub)) throw new Error(`The hub at ${hub} has no history, so removing files would lose them. Initialise it once with: git -C "${hub}" init`);
-  checkpoint(hub, { message: `checkpoint before compacting ${slug}` });
-  assertCommitted(hub, candidates);
-  const commit = git(hub, ['rev-parse', '--short', 'HEAD']);
-  const verificationRoot = path.join(hub, 'plans', slug, 'verification');
+  const problem = draftIgnoreProblem(hub);
+  if (problem) throw new Error(`${problem}. Please add draft/ to .gitignore first; compaction moved nothing.`);
+  const taken = candidates.find((candidate) => existsSync(path.join(hub, candidate.target)));
+  if (taken) throw new Error(`${taken.target} already exists, so compaction moved nothing.`);
+  for (const candidate of candidates) candidate.commit = lastCommitHolding(hub, candidate.relative);
   for (const candidate of candidates) {
-    rmSync(candidate.file);
-    removeEmptyParents(candidate.file, verificationRoot);
+    const destination = path.join(hub, candidate.target);
+    mkdirSync(path.dirname(destination), { recursive: true });
+    renameSync(candidate.file, destination);
+    removeEmptyParents(candidate.file, path.join(hub, 'plans', slug));
   }
-  appendToIndex(hub, slug, indexSection({ slug, commit, candidates }));
-  checkpoint(hub, { message: `compact ${slug}: ${candidates.length} raw file(s) into history, readable at ${commit}` });
-  console.log(`${candidates.length} raw file(s), ${total} B, now live in history at ${commit}; plans/${slug}/verification/raw-index.md lists them.`);
+  appendToIndex(hub, slug, candidates);
+  if (hasHistory(hub)) checkpoint(hub, { message: `compact ${slug}: ${candidates.length} raw file(s) moved to draft/` });
+  console.log(`${candidates.length} raw file(s), ${total} B, moved to draft/; plans/${slug}/verification/raw-index.md lists them.`);
+}
+
+const formatBytes = (bytes) => bytes >= MEGABYTE ? `${(bytes / MEGABYTE).toFixed(1)} MB` : `${Math.ceil(bytes / 1024)} KB`;
+
+// Deletes only the draft/ folders staleDrafts lists; nothing else in the hub is touched.
+export function pruneDrafts(hub, { apply, olderThanDays }) {
+  const stale = staleDrafts(hub, olderThanDays);
+  const limit = olderThanDays ?? budgets(hub).draftDays;
+  if (!stale.length) {
+    console.log(`No draft/ folder is older than ${limit} days.`);
+    return;
+  }
+  for (const draft of stale) console.log(`${draft.relative}  ${formatBytes(draft.bytes)}, untouched for ${draft.days} days`);
+  if (!apply) {
+    console.log(`\n${stale.length} draft folder(s) older than ${limit} days. Run hub.mjs drafts prune --apply to delete them.`);
+    return;
+  }
+  for (const draft of stale) rmSync(path.join(hub, draft.relative), { recursive: true, force: true });
+  console.log(`\nDeleted ${stale.length} draft folder(s).`);
 }
 
 function staleScratchDirectories(hub) {
@@ -209,8 +228,8 @@ export function trackedRawFiles(hub, slug) {
 }
 
 // A draft is aged by its newest file, because creating a directory stamps it with the current time.
-export function staleDrafts(hub) {
-  const limit = budgets(hub).draftDays;
+export function staleDrafts(hub, olderThanDays) {
+  const limit = olderThanDays ?? budgets(hub).draftDays;
   const found = [];
   const walk = (directory) => {
     for (const entry of readdirSync(directory, { withFileTypes: true })) {

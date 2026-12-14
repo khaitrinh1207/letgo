@@ -51,55 +51,96 @@ test('route --json gives each routed document its size and lists the feature doc
   assert.equal(run(hub, 'route', 'sample-feature', '--intent', 'implementation').stdout, 'plans/sample-feature/current-context.md\nplans/sample-feature/implementation-map.md\n');
 });
 
-test('compact without --apply lists only raw verification data past 14 days and changes nothing', () => {
-  const hub = hubFixture();
-  write(hub, 'plans/sample-feature/verification/run-1.json', '{"rows":1}\n', { ageDays: 20 });
-  write(hub, 'plans/sample-feature/verification/fresh.json', '{"rows":2}\n', { ageDays: 3 });
-  write(hub, 'plans/sample-feature/verification/report.md', '# Report\n', { ageDays: 40 });
-  write(hub, 'plans/sample-feature/verification/rerun-bench.mjs', 'console.log(1);\n', { ageDays: 40 });
-  write(hub, 'plans/sample-feature/verification/seeder/body.xml', '<a/>\n', { ageDays: 40 });
-  const result = run(hub, 'compact', 'sample-feature');
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /verification\/run-1\.json/);
-  assert.doesNotMatch(result.stdout, /fresh\.json|report\.md/);
-  assert.doesNotMatch(result.stdout, /rerun-bench\.mjs|body\.xml/, 'scripts and fixtures reproduce the evidence, so they stay');
-  assert.match(result.stdout, /--apply/);
-  assert.ok(existsSync(path.join(hub, 'plans/sample-feature/verification/run-1.json')));
-});
-
-test('compact --apply commits the raw files, removes them, and indexes the commit that still holds them', () => {
-  const hub = hubFixture();
-  const raw = '{"rows":[1,2,3]}\n';
-  write(hub, 'plans/sample-feature/verification/runs/run-1.json', raw, { ageDays: 30 });
-  const result = run(hub, 'compact', 'sample-feature', '--apply');
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(existsSync(path.join(hub, 'plans/sample-feature/verification/runs/run-1.json')), false);
-  const index = readFileSync(path.join(hub, 'plans/sample-feature/verification/raw-index.md'), 'utf8');
-  const commit = index.match(/hub\.mjs show ([0-9a-f]{7,}) /)?.[1];
-  assert.ok(commit, index);
-  assert.match(index, /runs\/run-1\.json/);
-  const exported = path.join(path.dirname(hub), 'restored.json');
-  assert.equal(run(hub, 'show', commit, 'plans/sample-feature/verification/runs/run-1.json', '--out', exported).status, 0);
-  assert.equal(readFileSync(exported, 'utf8'), raw);
-  assert.equal(spawnSync('git', ['-C', hub, 'status', '--porcelain'], { encoding: 'utf8' }).stdout, '');
-  buildGraph(hub);
-  assert.doesNotMatch(run(hub, 'lint').stdout, /raw-index\.md is an orphan/, 'the index is found by its conventional path');
-});
-
-test('compact --apply refuses on a hub without history and deletes nothing', () => {
-  const hub = hubFixture({ withHistory: false });
-  write(hub, 'plans/sample-feature/verification/run-1.json', '{}\n', { ageDays: 30 });
-  const result = run(hub, 'compact', 'sample-feature', '--apply');
-  assert.equal(result.status, 1);
-  assert.match(result.stderr, /no history/);
-  assert.ok(existsSync(path.join(hub, 'plans/sample-feature/verification/run-1.json')));
-});
-
 const commitAll = (hub, message = 'seed') => {
   spawnSync('git', ['-C', hub, 'add', '-A', '-f'], { encoding: 'utf8' });
   const result = spawnSync('git', ['-C', hub, 'commit', '--quiet', '-m', message], { encoding: 'utf8', env: { ...process.env, ...identity } });
   assert.equal(result.status, 0, result.stderr);
 };
+const gitOut = (hub, ...gitArgs) => spawnSync('git', ['-C', hub, ...gitArgs], { encoding: 'utf8' }).stdout;
+
+test('compact dry run lists moves and changes nothing', () => {
+  const hub = hubFixture();
+  write(hub, '.gitignore', 'draft/\n');
+  write(hub, 'plans/sample-feature/work/01-r/qc/shot.png', 'png');
+  write(hub, 'plans/sample-feature/verification/report.md', '# Report\n');
+  commitAll(hub);
+  const result = run(hub, 'compact', 'sample-feature');
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /qc\/shot\.png → .*work\/01-r\/draft\/qc\/shot\.png/);
+  assert.doesNotMatch(result.stdout, /report\.md/);
+  assert.match(result.stdout, /--apply/);
+  assert.ok(existsSync(path.join(hub, 'plans/sample-feature/work/01-r/qc/shot.png')));
+});
+
+test('compact --apply moves raw into draft/ and the commit holds no new blob', () => {
+  const hub = hubFixture();
+  write(hub, '.gitignore', 'draft/\n');
+  write(hub, 'plans/sample-feature/work/01-r/qc/shot.png', 'png');
+  write(hub, 'plans/sample-feature/verification/runs/run-1.json', '{"rows":1}\n');
+  commitAll(hub);
+  const result = run(hub, 'compact', 'sample-feature', '--apply');
+  assert.equal(result.status, 0, result.stderr);
+  const moved = 'plans/sample-feature/work/01-r/draft/qc/shot.png';
+  assert.equal(readFileSync(path.join(hub, moved), 'utf8'), 'png');
+  assert.ok(existsSync(path.join(hub, 'plans/sample-feature/draft/verification/runs/run-1.json')));
+  assert.equal(existsSync(path.join(hub, 'plans/sample-feature/work/01-r/qc/shot.png')), false);
+  assert.doesNotMatch(gitOut(hub, 'ls-files'), /shot\.png|run-1\.json/);
+  const stat = gitOut(hub, 'log', '-1', '--name-status', '--format=%s');
+  assert.match(stat, /moved to draft\//);
+  assert.doesNotMatch(stat, /into history/);
+  assert.equal(stat.split('\n').filter((line) => /^A\t/.test(line)).map((line) => line.split('\t')[1]).join(), 'plans/sample-feature/verification/raw-index.md');
+  assert.equal(gitOut(hub, 'status', '--porcelain'), '');
+  const index = readFileSync(path.join(hub, 'plans/sample-feature/verification/raw-index.md'), 'utf8');
+  assert.match(index, /\| `plans\/sample-feature\/work\/01-r\/qc\/shot\.png` \| `plans\/sample-feature\/work\/01-r\/draft\/qc\/shot\.png` \| [0-9a-f]{7,} \|/);
+  assert.doesNotMatch(index, /kept in hub history/);
+  buildGraph(hub);
+  assert.doesNotMatch(run(hub, 'lint').stdout, /raw-index\.md is an orphan/, 'the index is found by its conventional path');
+});
+
+test('compact --apply works without git', () => {
+  const hub = hubFixture({ withHistory: false });
+  write(hub, 'plans/sample-feature/work/01-r/qc/shot.png', 'png');
+  const result = run(hub, 'compact', 'sample-feature', '--apply');
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(existsSync(path.join(hub, 'plans/sample-feature/work/01-r/draft/qc/shot.png')));
+  assert.equal(existsSync(path.join(hub, 'plans/sample-feature/work/01-r/qc/shot.png')), false);
+  assert.equal(existsSync(path.join(hub, '.git')), false);
+});
+
+test('compact --apply refuses while draft/ is not git-ignored', () => {
+  const hub = hubFixture();
+  write(hub, 'plans/sample-feature/work/01-r/qc/shot.png', 'png');
+  commitAll(hub);
+  const result = run(hub, 'compact', 'sample-feature', '--apply');
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /add draft\/ to \.gitignore first/);
+  assert.ok(existsSync(path.join(hub, 'plans/sample-feature/work/01-r/qc/shot.png')));
+  assert.equal(existsSync(path.join(hub, 'plans/sample-feature/work/01-r/draft')), false);
+});
+
+test('drafts prune dry run deletes nothing; --apply deletes only drafts older than the limit', () => {
+  const hub = hubFixture();
+  write(hub, 'plans/sample-feature/work/01-old/draft/a.png', 'png', { ageDays: 31 });
+  write(hub, 'plans/sample-feature/work/02-new/draft/b.png', 'png', { ageDays: 2 });
+  const dry = run(hub, 'drafts', 'prune');
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.match(dry.stdout, /work\/01-old\/draft/);
+  assert.doesNotMatch(dry.stdout, /02-new/);
+  assert.ok(existsSync(path.join(hub, 'plans/sample-feature/work/01-old/draft/a.png')));
+  const applied = run(hub, 'drafts', 'prune', '--apply');
+  assert.equal(applied.status, 0, applied.stderr);
+  assert.equal(existsSync(path.join(hub, 'plans/sample-feature/work/01-old/draft')), false);
+  assert.ok(existsSync(path.join(hub, 'plans/sample-feature/work/02-new/draft/b.png')));
+});
+
+test('drafts prune --older-than overrides the default limit', () => {
+  const hub = hubFixture();
+  write(hub, 'plans/sample-feature/draft/a.png', 'png', { ageDays: 5 });
+  assert.doesNotMatch(run(hub, 'drafts', 'prune').stdout, /sample-feature\/draft/);
+  assert.match(run(hub, 'drafts', 'prune', '--older-than', '3').stdout, /sample-feature\/draft/);
+  assert.equal(run(hub, 'drafts', 'prune', '--older-than', 'x').status, 1);
+});
+
 const lintOutput = (hub) => {
   buildGraph(hub);
   return run(hub, 'lint').stdout;

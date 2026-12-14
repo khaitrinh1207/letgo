@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { compact, DRAFT_AGE_DAYS, draftIgnoreProblem, isDraftPath, storageFindings } from './compaction.mjs';
+import { compact, DRAFT_AGE_DAYS, draftIgnoreProblem, isDraftPath, pruneDrafts, storageFindings } from './compaction.mjs';
 import { checkpoint, history, historyFindings, show } from './history.mjs';
 import { evaluate, search } from './search.mjs';
 
@@ -60,9 +60,12 @@ const usage = `Usage: hub.mjs [--hub PATH] <command>
                           deleted by that commit resolves to its last version. Without a path,
                           summarise the commit; --diff prints the change; --out exports it.
   compact <feature> [--apply]
-                          List raw verification output (logs, JSON, CSV, text, screenshots) older
-                          than 14 days; --apply commits it, removes it from the working tree and
-                          indexes the commit in verification/raw-index.md. Scripts stay.
+                          List raw output (logs, JSON, CSV, text, screenshots) that git tracks
+                          outside draft/; --apply moves it into the nearest git-ignored draft/
+                          and lists each move in verification/raw-index.md. Scripts stay.
+  drafts prune [--older-than <days>] [--apply]
+                          List draft/ folders untouched longer than the limit (default
+                          budgets.draftDays, 30) with their size; --apply deletes exactly those.
 
 Hub selection is fail-closed: --hub, else the hub this tool was installed into, else the
 nearest .agents above the working directory. It never guesses when none of those resolve.`;
@@ -1048,6 +1051,11 @@ try {
   else if (command === 'history') history(hub, positional[1], { limit: option('--limit'), deletedOnly: args.includes('--deleted') });
   else if (command === 'show') show(hub, positional[1], positional[2], { page: Number(option('--page') ?? 1), diff: args.includes('--diff'), out: option('--out') });
   else if (command === 'compact') compact(hub, positional[1], { apply: args.includes('--apply') });
+  else if (command === 'drafts' && positional[1] === 'prune') {
+    const older = option('--older-than');
+    if (older !== undefined && !(Number.isInteger(Number(older)) && Number(older) >= 0)) throw new Error('--older-than takes a whole number of days');
+    pruneDrafts(hub, { apply: args.includes('--apply'), olderThanDays: older === undefined ? undefined : Number(older) });
+  }
   else if (command === 'search' && args.includes('--eval')) {
     const fixture = option('--eval');
     await evaluate(hub, fixture && !fixture.startsWith('--') ? path.resolve(fixture) : path.join(hub, '_config', 'retrieval-eval.json'), { useQuestion: args.includes('--raw'), includeAll: args.includes('--all') });
