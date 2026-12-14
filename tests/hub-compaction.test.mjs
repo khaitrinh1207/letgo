@@ -232,6 +232,18 @@ test('drafts prune lists each tracked document line citing a stale entry, in the
   }
 });
 
+test('drafts prune lists a glob citation that matches a file in a stale entry, and skips fenced code', () => {
+  const hub = hubFixture();
+  write(hub, '.gitignore', 'draft/\n');
+  write(hub, 'plans/sample-feature/work/01-old/report.md', '# Report\n\nAll shots: draft/2026-10-01-q/shot-*.png\nNone: draft/2026-10-01-q/other-*.png\n\n```sh\ncp draft/2026-10-01-q/shot-1.png out.png\n```\n');
+  commitAll(hub);
+  write(hub, 'plans/sample-feature/work/01-old/draft/2026-10-01-q/shot-1.png', 'png', { ageDays: 40 });
+  const result = run(hub, 'drafts', 'prune');
+  assert.equal(result.status, 0, result.stderr);
+  const cited = result.stdout.split('\n').filter((line) => line.startsWith('  cited by '));
+  assert.deepEqual(cited, ['  cited by plans/sample-feature/work/01-old/report.md:3']);
+});
+
 test('drafts prune prints no citation lines and no reminder when nothing cites a stale entry', () => {
   const hub = hubFixture();
   write(hub, 'plans/sample-feature/work/01-old/draft/a.png', 'png', { ageDays: 31 });

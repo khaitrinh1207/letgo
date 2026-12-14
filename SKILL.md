@@ -302,7 +302,8 @@ the question that decays without anyone noticing:
   never by deleting history;
 - evidence cited under `/tmp` or an agent scratch directory, which no longer exists;
 - citations of raw files (`png`, `jpg`, `jpeg`, `gif`, `webp`, `pdf`) that no longer exist: a markdown
-  link or image target, or a path token, naming a deleted file (navigation, one finding per citation);
+  link or image target, or a path token, naming a deleted file, outside code fences (navigation,
+  one finding per citation);
 - raw files git tracks outside `draft/` (and any it still tracks inside it), draft requests older than 30 days, a work run over 50 MB, evidence
   over 512 KB a file or 5 MB a folder, and tracked documents that cite `draft/`; `issues.md` and
   `qa.md` obey the same document budget as routed documents;

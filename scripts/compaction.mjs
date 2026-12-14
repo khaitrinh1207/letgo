@@ -257,7 +257,7 @@ function citationsOfEntries(hub, entries) {
   for (const document of documents.filter(isCitationScanned).sort()) {
     if (!existsSync(path.join(hub, document))) continue;
     for (const { line, path: cited } of rawCitations(readFileSync(path.join(hub, document), 'utf8'))) {
-      const candidates = citationCandidates(hub, document, cited);
+      const candidates = citationCandidates(hub, document, cited) ?? [];
       for (const entry of entries) {
         const place = `${document}:${line}`;
         if (candidates.some((candidate) => cites(candidate, entry)) && !citations.get(entry.relative).includes(place)) citations.get(entry.relative).push(place);

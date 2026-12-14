@@ -21,8 +21,8 @@ const checklistSections = [
   'Rollback',
 ];
 
-function fixture({ documents = {}, routes = { resume: ['index.md'] } } = {}) {
-  const hub = mkdtempSync(path.join(tmpdir(), 'letgo-lint-'));
+function fixture({ documents = {}, routes = { resume: ['index.md'] }, workspace = tmpdir() } = {}) {
+  const hub = mkdtempSync(path.join(workspace, 'letgo-lint-'));
   const plan = path.join(hub, 'plans', 'sample-feature');
   mkdirSync(plan, { recursive: true });
   const baseline = {
@@ -390,13 +390,24 @@ const put = (hub, relative, content = 'x') => {
   mkdirSync(path.dirname(path.join(hub, relative)), { recursive: true });
   writeFileSync(path.join(hub, relative), content);
 };
-const lintDocuments = (documents, prepare = () => {}) => {
-  const hub = fixture({ documents });
+const lintDocuments = (documents, prepare = () => {}, workspace) => {
+  const hub = fixture({ documents, workspace });
   prepare(hub);
   buildGraph(hub);
   const output = run(hub, 'lint').stdout;
   rmSync(hub, { recursive: true, force: true });
   return output;
+};
+// A scratch folder with a `workspace` folder inside, so a test may place files beside and above the hub's parent.
+const withWorkspace = (body) => {
+  const outer = mkdtempSync(path.join(tmpdir(), 'letgo-lint-ws-'));
+  const workspace = path.join(outer, 'workspace');
+  mkdirSync(workspace);
+  try {
+    return body({ outer, workspace });
+  } finally {
+    rmSync(outer, { recursive: true, force: true });
+  }
 };
 
 test('lint reports a cited raw file that no longer exists, once per citation, with its line', () => {
@@ -420,7 +431,7 @@ test('lint counts a link target without a slash and drops its anchor and query',
   assert.match(output, /cites plain\.png,/);
 });
 
-test('lint stays quiet about a cited raw file that exists, wherever the repository resolves it', () => {
+test('lint stays quiet about a cited raw file that exists, wherever the repository resolves it', () => withWorkspace(({ workspace }) => {
   const output = lintDocuments({
     'current-context.md': [
       '# Current context',
@@ -428,7 +439,7 @@ test('lint stays quiet about a cited raw file that exists, wherever the reposito
       '![own folder](evidence/a.png)',
       'Hub root: `plans/sample-feature/evidence/b.png`',
       'Hub-relative with prefix: .agents/plans/sample-feature/evidence/b.png',
-      'Workspace root: letgo-lint-workspace-shots/c.png',
+      'Workspace root: workspace-shots/c.png',
       'Feature dir: work/01-r/qc/d.jpg',
       'Absolute inside the hub: HUB/plans/sample-feature/evidence/a.png',
       '',
@@ -437,12 +448,69 @@ test('lint stays quiet about a cited raw file that exists, wherever the reposito
     'evidence/b.png': 'png',
     'work/01-r/qc/d.jpg': 'jpg',
   }, (hub) => {
-    put(path.dirname(hub), 'letgo-lint-workspace-shots/c.png');
+    put(workspace, 'workspace-shots/c.png');
     const file = path.join(hub, 'plans/sample-feature/current-context.md');
     writeFileSync(file, readFileSync(file, 'utf8').replace('HUB', hub));
-  });
-  rmSync(path.join(tmpdir(), 'letgo-lint-workspace-shots'), { recursive: true, force: true });
+  }, workspace);
   assert.doesNotMatch(output, gone);
+}));
+
+test('lint decodes a percent-encoded link target before resolving it', () => {
+  const output = lintDocuments({
+    'current-context.md': '# Current context\n\n[z](dir/a%20b.png) and [bad](dir/100%.png) and [t](dir/c%20d.png)\n',
+    'dir/a b.png': 'png',
+  });
+  const lines = output.split('\n').filter((line) => gone.test(line));
+  assert.equal(lines.length, 2, output);
+  assert.ok(lines.some((line) => line.includes('cites dir/100%.png,')));
+  assert.ok(lines.some((line) => line.includes('cites dir/c d.png,')));
+});
+
+test('lint reads a link title and an image without a slash', () => {
+  const lines = lintDocuments({ 'current-context.md': '# Current context\n\n[a](x/y.png "the title") ![](missing.png)\n' })
+    .split('\n').filter((line) => gone.test(line));
+  assert.equal(lines.length, 2, lines.join('\n'));
+  assert.ok(lines.some((line) => line.includes(':3: cites x/y.png,')));
+  assert.ok(lines.some((line) => line.includes(':3: cites missing.png,')));
+});
+
+test('lint ignores a fenced code block, backtick or tilde, and reads the text after it', () => {
+  const output = lintDocuments({
+    'current-context.md': '# Current context\n\n```sh\ncp in/a.png out/b.png\n```\n\n~~~\nsee in/c.png\n~~~\n\n````\n```\nin/d.png\n```\n````\n\nAfter: in/e.png\n',
+  });
+  const lines = output.split('\n').filter((line) => gone.test(line));
+  assert.equal(lines.length, 1, output);
+  assert.match(lines[0], /:17: cites in\/e\.png,/);
+});
+
+test('lint takes a token that starts with a host name for a URL, not a citation', () => {
+  const output = lintDocuments({ 'current-context.md': '# Current context\n\nSee www.example.com/files/a.pdf and example.com/a/b.png\n' });
+  assert.doesNotMatch(output, /cites (?:www\.example\.com|example\.com)\//);
+});
+
+test('lint matches ** against zero or more folders', () => {
+  const output = lintDocuments({
+    'current-context.md': '# Current context\n\nA: evidence/**/x.png\nB: evidence/**/y.png\nC: nowhere/**/z.png\n',
+    'evidence/x.png': 'png',
+    'evidence/a/b/y.png': 'png',
+  });
+  const lines = output.split('\n').filter((line) => gone.test(line));
+  assert.equal(lines.length, 1, output);
+  assert.match(lines[0], /:5: cites nowhere\/\*\*\/z\.png,/);
+});
+
+test('lint counts a path that climbs out of the workspace as not resolved, even when a file sits there', () => withWorkspace(({ outer, workspace }) => {
+  put(outer, 'outside.png');
+  const output = lintDocuments({ 'current-context.md': '# Current context\n\nOutside: ../../../../outside.png\n' }, () => {}, workspace);
+  assert.match(output, /:3: cites \.\.\/\.\.\/\.\.\/\.\.\/outside\.png,/);
+}));
+
+test('lint drops a trailing ellipsis from a citation', () => {
+  const lines = lintDocuments({ 'current-context.md': '# Current context\n\nSee evidence/gone.png… and evidence/lost.png...\n' })
+    .split('\n').filter((line) => gone.test(line));
+  assert.equal(lines.length, 2, lines.join('\n'));
+  assert.ok(lines.some((line) => line.includes('cites evidence/gone.png,')));
+  assert.ok(lines.some((line) => line.includes('cites evidence/lost.png,')));
 });
 
 test('lint resolves a path against the run folder, so draft/x.png from a run document is found', () => {

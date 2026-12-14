@@ -6,12 +6,12 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 // The raw files a document cites as evidence: screenshots and PDFs. Data files (json, logs, csv)
-// are not citations, and the same extensions are part of RAW_DATA_EXTENSIONS below.
+// are not citations.
 export const CITED_RAW_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.pdf']);
 
 // Captured output only. Scripts, request fixtures and QC tools stay in the tree, because they are
 // how the evidence is reproduced.
-export const RAW_DATA_EXTENSIONS = new Set(['.json', '.jsonl', '.ndjson', '.log', '.txt', '.csv', '.tsv', '.out', '.err', '.exit', '.har', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.pdf', '.mp4', '.webm', '.zip']);
+export const RAW_DATA_EXTENSIONS = new Set(['.json', '.jsonl', '.ndjson', '.log', '.txt', '.csv', '.tsv', '.out', '.err', '.exit', '.har', ...CITED_RAW_EXTENSIONS, '.mp4', '.webm', '.zip']);
 
 const readConfig = (hub) => {
   const file = path.join(hub, '_config', 'project.json');
@@ -76,12 +76,33 @@ export const isCitationScanned = (relative) => relative.endsWith('.md')
 const CITED_FILE = new RegExp(`(?:^|/)[^/]+\\.(?:${[...CITED_RAW_EXTENSIONS].map((extension) => extension.slice(1)).join('|')})$`, 'i');
 const LINK_TARGET = /\]\(\s*<?([^)\s>]+)/g;
 const TOKEN_SEPARATORS = /[\s`'"()[\]|,;]+/;
+const FENCE = /^ {0,3}(`{3,}|~{3,})/;
+// `www.example.com/a.pdf` is a URL without its scheme. KNOWN LIMIT: `v1.2/3.pdf` looks the same.
+const HOST_NAME = /^[\w-]+(\.[\w-]+)+$/;
+
+function decodeTarget(target) {
+  try {
+    return decodeURI(target);
+  } catch {
+    return target;
+  }
+}
 
 // Path-shaped citations with their 1-based line: link or image targets, and slash tokens.
 // Paths outside the hub are dropped later by citationCandidates, which knows the hub.
 export function rawCitations(text) {
   const found = [];
+  let fence = null;
   text.split('\n').forEach((line, index) => {
+    const marker = line.match(FENCE)?.[1];
+    if (fence) {
+      if (marker && marker[0] === fence[0] && marker.length >= fence.length && line.trim() === marker) fence = null;
+      return;
+    }
+    if (marker) {
+      fence = marker;
+      return;
+    }
     const seen = new Set();
     const add = (value) => {
       if (seen.has(value) || !CITED_FILE.test(value)) return;
@@ -89,35 +110,48 @@ export function rawCitations(text) {
       seen.add(value);
       found.push({ line: index + 1, path: value });
     };
-    for (const [, target] of line.matchAll(LINK_TARGET)) add(target.replace(/[#?].*$/, ''));
-    for (const token of line.split(TOKEN_SEPARATORS)) {
-      const trimmed = token.replace(/^\*\*/, '').replace(/(?:\*\*|[.:!?])+$/, '');
-      if (trimmed.includes('/')) add(trimmed);
+    for (const [, target] of line.matchAll(LINK_TARGET)) add(decodeTarget(target.replace(/[#?].*$/, '')));
+    for (const token of line.replace(LINK_TARGET, '](').split(TOKEN_SEPARATORS)) {
+      const trimmed = token.replace(/^\*\*/, '').replace(/(?:\*\*|[.:!?…])+$/, '');
+      if (trimmed.includes('/') && !HOST_NAME.test(trimmed.split('/')[0])) add(trimmed);
     }
   });
   return found;
 }
 
 // Places a cited path may resolve: document folder, hub, feature, run, workspace root, and the hub
-// again once a leading `.agents/` is dropped. An absolute path outside the hub has none.
+// again once a leading `.agents/` is dropped, all kept inside the workspace. Null when the path is
+// absolute and outside the hub: that is not a citation of hub content.
 export function citationCandidates(hub, documentRelative, cited) {
   const root = path.resolve(hub);
   if (path.isAbsolute(cited)) {
     const absolute = path.normalize(cited);
-    return absolute.startsWith(root + path.sep) ? [absolute] : [];
+    return absolute.startsWith(root + path.sep) ? [absolute] : null;
   }
+  const workspace = path.dirname(root);
   const bases = [path.dirname(path.join(root, documentRelative)), root];
   const feature = documentRelative.match(/^(plans\/[^/]+)\//);
   if (feature) bases.push(path.join(root, feature[1]));
   const run = documentRelative.match(/^(plans\/[^/]+\/work\/\d+-[^/]+)\//);
   if (run) bases.push(path.join(root, run[1]));
-  bases.push(path.dirname(root));
+  bases.push(workspace);
   const candidates = bases.map((base) => path.join(base, cited));
   if (cited.startsWith('.agents/')) candidates.push(path.join(root, cited.slice('.agents/'.length)));
-  return [...new Set(candidates)];
+  return [...new Set(candidates)].filter((candidate) => candidate === workspace || candidate.startsWith(workspace + path.sep));
 }
 
-// Existing files an absolute path with `*` in its segments matches.
+// The folder itself and every folder below it.
+function foldersFrom(start) {
+  const found = [start];
+  for (let index = 0; index < found.length; index += 1) {
+    try {
+      for (const entry of readdirSync(found[index], { withFileTypes: true })) if (entry.isDirectory()) found.push(path.join(found[index], entry.name));
+    } catch { /* an unreadable folder holds no match */ }
+  }
+  return found;
+}
+
+// Existing files an absolute path with `*` in its segments matches; `**` spans zero or more folders.
 export function globMatches(pattern) {
   const normalized = path.normalize(pattern);
   const { root } = path.parse(normalized);
@@ -125,7 +159,9 @@ export function globMatches(pattern) {
   let level = [root];
   for (const segment of segments) {
     const next = [];
-    if (!segment.includes('*')) {
+    if (segment === '**') {
+      for (const parent of level) next.push(...foldersFrom(parent));
+    } else if (!segment.includes('*')) {
       for (const parent of level) next.push(path.join(parent, segment));
     } else {
       const expression = new RegExp(`^${segment.split('*').map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*')}$`);

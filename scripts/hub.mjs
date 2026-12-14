@@ -728,7 +728,7 @@ function deadRawCitationFindings() {
     if (!isCitationScanned(relative)) continue;
     for (const { line, path: cited } of rawCitations(readFileSync(file, 'utf8'))) {
       const candidates = citationCandidates(hub, relative, cited);
-      if (!candidates.length || citationResolves(candidates)) continue;
+      if (!candidates || citationResolves(candidates)) continue;
       findings.push({ severity: 'navigation', message: `${relative}:${line}: cites ${cited}, which no longer exists — the file was deleted: drop the citation (write "(image removed)" where a sentence or table cell would be empty), or restore the file` });
     }
   }
