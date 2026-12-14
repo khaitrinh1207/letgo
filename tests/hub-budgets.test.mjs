@@ -107,6 +107,19 @@ test('a vendored repository inside the hub is not hub context for the graph or l
   assert.doesNotMatch(output, /plugins\/vendor\/README\.md is an orphan/);
 });
 
+test('a team overlay source declared as ./path is not reported as an orphan', () => {
+  const { hub } = workspaceFixture({ files: {
+    '_config/project.json': JSON.stringify({ repositories: [{ id: 'api', path: 'api', ownership: 'team', overlay: './context/api/overlay.md' }, { id: 'web', path: 'web', ownership: 'team', overlay: 'context/web/overlay.md' }] }),
+    'context/api/overlay.md': '# Overlay\n\nHub rules.\n',
+    'context/web/overlay.md': '# Overlay\n\nHub rules.\n',
+    'context/stray.md': '# Stray\n\nNothing links here.\n',
+  } });
+  const output = lint(hub);
+  assert.match(output, /context\/stray\.md is an orphan/, 'control: the orphan scan ran');
+  assert.doesNotMatch(output, /context\/api\/overlay\.md is an orphan/);
+  assert.doesNotMatch(output, /context\/web\/overlay\.md is an orphan/);
+});
+
 test('doctor requires a summary on every feature', () => {
   const { hub } = workspaceFixture({ summary: null });
   const result = run(hub, 'doctor');

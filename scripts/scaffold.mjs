@@ -273,7 +273,7 @@ for (const repository of repositories) {
   if (repository.ownership === 'team') created += ensureOverlaySource(repository);
   applyRepositoryOwnership(repository);
 }
-for (const entry of unmatched) console.log(`[skip ] ${entry} (matches no repository id or path in ${path.relative(workspace, recordedConfigFile)})`);
+for (const entry of unmatched) console.log(`[skip ] ${entry} (matches no repository id or path in ${path.relative(workspace, recordedConfigFile)}); add { "id": "${entry}", "path": "<path>" } to ${path.relative(hub, recordedConfigFile)} repositories, then re-run`);
 // After the repositories, so the links in it match the files ownership left behind.
 created += writeIfMissing(workspace, 'AGENTS.md', render('AGENTS.md.tmpl'));
 for (const directory of ['skills', 'plans', 'context']) mkdirSync(path.join(hub, directory), { recursive: true });

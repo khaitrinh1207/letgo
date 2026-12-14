@@ -857,7 +857,7 @@ function lint() {
     // A team overlay source is read through the generated overlay files, not through hub links.
     const overlaySources = new Set((projectConfig().repositories ?? [])
       .filter((repository) => repositoryOwnership(repository) === 'team')
-      .map((repository) => (repository.overlay ?? `context/${repository.id}/overlay.md`).replace(/\.md$/, '')));
+      .map((repository) => path.posix.normalize(repository.overlay ?? `context/${repository.id}/overlay.md`).replace(/\.md$/, '')));
     // `verification/raw-index.md` is reached by its conventional path, which `compact` writes.
     for (const [id, degree] of degrees) {
       if (degree > 0 || routed.has(id) || overlaySources.has(id) || id.startsWith('skills/') || isDraftPath(id) || retiredDocument(id) || id.endsWith('/verification/raw-index')) continue;

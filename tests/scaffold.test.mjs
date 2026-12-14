@@ -405,6 +405,7 @@ test('a --repos entry that matches nothing, or whose folder is missing, prints a
   const result = scaffoldWith(workspace, ['--repos', 'ghost,gone']);
   assert.equal(result.status, 0, result.stderr || result.stdout);
   assert.match(result.stdout, /\[skip \] ghost\b/);
+  assert.match(result.stdout, /add \{ "id": "ghost", "path": "<path>" \} to _config\/project\.json repositories, then re-run/);
   assert.match(result.stdout, /\[skip \] gone\b/);
 });
 

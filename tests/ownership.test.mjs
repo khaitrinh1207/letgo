@@ -261,7 +261,14 @@ test('a tracked .opencode/opencode.json is skipped with the report line and left
 });
 
 // On a case-insensitive checkout (core.ignorecase) `Gemini.md` and `GEMINI.md` are one file.
-const ignoresCase = (repo) => spawnSync('git', ['-C', repo, 'config', '--get', 'core.ignorecase'], { encoding: 'utf8' }).stdout.trim() === 'true';
+const ignoresCase = (repo) => spawnSync('git', ['-C', repo, 'config', '--type=bool', '--get', 'core.ignorecase'], { encoding: 'utf8' }).stdout.trim() === 'true';
+
+test('core.ignorecase is read as a git boolean, so any true spelling folds case', () => {
+  const { hub, repo } = ownershipWorkspace({ tracked: { 'AGENTS.md': PROJECT_RULES, 'Gemini.md': '# g\n' } });
+  git(repo, 'config', 'core.ignorecase', '1');
+  const reasons = planOwnership(hub, 'api', 'team').filter((action) => action.kind === 'skip').map((action) => action.reason);
+  assert.ok(reasons.some((reason) => reason.startsWith('GEMINI.md is tracked by the project')), reasons.join('\n'));
+});
 
 test('a tracked case variant of an overlay path is skipped as tracked where git ignores case', () => {
   const tracked = { 'AGENTS.md': PROJECT_RULES, 'Gemini.md': '# g\n', 'claude.local.md': `${header('context/api/overlay.md')}\nold\n`, '.OpenCode/opencode.json': '{"theme":"dark"}\n' };
@@ -776,6 +783,13 @@ test('a doctor message for a repository with no ownership recorded names both co
   assert.equal(result.status, 1);
   assert.ok(result.stderr.includes('hub.mjs ownership api team --apply'), result.stderr);
   assert.ok(result.stderr.includes('hub.mjs ownership api personal --apply'), result.stderr);
+});
+
+test('a legacy entry names only the team command, an entry with neither field names both', () => {
+  const legacy = doctor(ownershipWorkspace({ repository: { unmanagedInstructionFiles: ['AGENTS.md'] } }).hub);
+  assert.equal(legacy.status, 1);
+  assert.ok(legacy.stderr.includes('hub.mjs ownership api team --apply'), legacy.stderr);
+  assert.ok(!legacy.stderr.includes('personal --apply'), legacy.stderr);
 });
 
 test('--overlay naming the hub itself or a place outside it is rejected before anything is written', () => {

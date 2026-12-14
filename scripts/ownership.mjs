@@ -73,7 +73,7 @@ function git(root, gitArgs) {
 // A failed `ls-files` proves nothing is untracked, so planning stops. Under core.ignorecase
 // `Gemini.md` and `GEMINI.md` are one file, so the lookup folds case exactly when git does.
 function trackedLookup(root) {
-  const ignoreCase = spawnSync('git', ['-C', root, 'config', '--get', 'core.ignorecase'], { encoding: 'utf8' }).stdout.trim() === 'true';
+  const ignoreCase = spawnSync('git', ['-C', root, 'config', '--type=bool', '--get', 'core.ignorecase'], { encoding: 'utf8' }).stdout.trim() === 'true';
   const fold = (rel) => (ignoreCase ? rel.toLowerCase() : rel);
   const list = git(root, ['ls-files', '-z']).split('\0').filter(Boolean).map(fold);
   const tracked = new Set(list);
@@ -444,7 +444,8 @@ function teamFindings(hub, repository, actions) {
   const warnings = [];
   const teamFix = `hub.mjs ownership ${repository.id} team --apply`;
   // No recorded type reads as team; the operator chooses which one is meant.
-  const fix = repository.ownership === undefined ? `${teamFix} (team) or hub.mjs ownership ${repository.id} personal --apply (personal)` : teamFix;
+  const legacy = repository.unmanagedInstructionFiles !== undefined;
+  const fix = repository.ownership === undefined && !legacy ? `${teamFix} (team) or hub.mjs ownership ${repository.id} personal --apply (personal)` : teamFix;
   for (const action of actions) {
     const name = path.basename(action.path);
     if (action.kind === 'exclude') errors.push(`${repository.path}: ${action.path} is not excluded from git, so it shows as untracked — run ${fix}`);
