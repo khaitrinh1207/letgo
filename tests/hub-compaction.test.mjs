@@ -95,16 +95,90 @@ test('compact --apply refuses on a hub without history and deletes nothing', () 
   assert.ok(existsSync(path.join(hub, 'plans/sample-feature/verification/run-1.json')));
 });
 
-test('lint reports raw verification data past 14 days and run scratch left behind', () => {
+const commitAll = (hub, message = 'seed') => {
+  spawnSync('git', ['-C', hub, 'add', '-A', '-f'], { encoding: 'utf8' });
+  const result = spawnSync('git', ['-C', hub, 'commit', '--quiet', '-m', message], { encoding: 'utf8', env: { ...process.env, ...identity } });
+  assert.equal(result.status, 0, result.stderr);
+};
+const lintOutput = (hub) => {
+  buildGraph(hub);
+  return run(hub, 'lint').stdout;
+};
+
+test('lint reports run scratch left behind', () => {
   const hub = hubFixture();
-  write(hub, 'plans/sample-feature/verification/run-1.log', 'raw\n', { ageDays: 20 });
   write(hub, 'plans/sample-feature/work/01-demo/.sdd/progress.md', '# Ledger\n', { ageDays: 20 });
   write(hub, 'plans/sample-feature/work/02-live/.sdd/progress.md', '# Ledger\n', { ageDays: 1 });
-  buildGraph(hub);
-  const output = run(hub, 'lint').stdout;
-  assert.match(output, /plans\/sample-feature\/verification: 1 raw file\(s\).*hub\.mjs compact sample-feature --apply/);
+  const output = lintOutput(hub);
   assert.match(output, /plans\/sample-feature\/work\/01-demo\/\.sdd: run scratch untouched for 20 days/);
   assert.doesNotMatch(output, /02-live\/\.sdd/, 'live run scratch is neither stale nor hub context');
+});
+
+test('lint reports raw files tracked outside draft/', () => {
+  const hub = hubFixture();
+  write(hub, 'plans/sample-feature/work/01-r/qc/shot.png', 'png');
+  commitAll(hub);
+  const output = lintOutput(hub);
+  assert.match(output, /1 raw file\(s\) tracked by git/);
+  assert.match(output, /hub\.mjs compact sample-feature --apply/);
+});
+
+test('lint reports a tracked file even when draft/ now ignores it', () => {
+  const hub = hubFixture();
+  write(hub, 'plans/sample-feature/work/01-r/draft/a.json', '{}');
+  commitAll(hub);
+  write(hub, '.gitignore', 'draft/\n');
+  assert.match(lintOutput(hub), /work\/01-r\/draft\/a\.json/);
+});
+
+test('lint does not count tooling fixtures under skills/ as raw output', () => {
+  const hub = hubFixture();
+  write(hub, 'skills/sample-skill/fixtures/a.json', '{}');
+  commitAll(hub);
+  assert.doesNotMatch(lintOutput(hub), /tracked by git/);
+});
+
+test('lint reports a draft untouched for 31 days', () => {
+  const hub = hubFixture();
+  write(hub, 'plans/sample-feature/work/01-r/draft/a.png', 'png', { ageDays: 31 });
+  const output = lintOutput(hub);
+  assert.match(output, /untouched for 31 days/);
+  assert.match(output, /hub\.mjs drafts prune/);
+});
+
+test('lint reports evidence over its caps and ignores Markdown there', () => {
+  const hub = hubFixture();
+  write(hub, 'plans/sample-feature/work/01-r/evidence/big.png', Buffer.alloc(600 * 1024));
+  write(hub, 'plans/sample-feature/work/01-r/evidence/notes.md', Buffer.alloc(600 * 1024, 'a'));
+  const output = lintOutput(hub);
+  assert.match(output, /big\.png.*over 512 KB/);
+  assert.doesNotMatch(output, /notes\.md.*over 512 KB/);
+});
+
+test('hub budget ignores draft/', () => {
+  const hub = hubFixture();
+  write(hub, 'plans/sample-feature/work/01-r/draft/big.bin', Buffer.alloc(25 * 1024 * 1024));
+  write(hub, 'plans/sample-feature/topics/one.bin', Buffer.alloc(1024 * 1024));
+  assert.doesNotMatch(lintOutput(hub), /MB of files outside \.git/);
+});
+
+test('lint reports tracked raw files outside any feature', () => {
+  const hub = hubFixture();
+  write(hub, '_config/project.json', JSON.stringify({ workspace: 'sample', topLevelExtensions: ['reports'] }));
+  write(hub, 'reports/proof/a.png', 'png');
+  write(hub, 'plans/_topic/backup/b.json', '{}');
+  commitAll(hub);
+  const lines = lintOutput(hub).split('\n').filter((line) => line.includes('tracked by git'));
+  assert.equal(lines.length, 1, lines.join('\n'));
+  assert.match(lines[0], /reports\/proof\/a\.png/);
+  assert.match(lines[0], /plans\/_topic\/backup\/b\.json/);
+});
+
+test('lint reports a work run over its size', () => {
+  const hub = hubFixture();
+  write(hub, 'plans/sample-feature/work/01-r/data/big.dat', Buffer.alloc(60 * 1024 * 1024));
+  commitAll(hub);
+  assert.match(lintOutput(hub), /work\/01-r: 60 MB tracked, over 50 MB/);
 });
 
 test('lint reports a hub larger than its storage budget', () => {

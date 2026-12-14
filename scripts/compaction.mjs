@@ -9,9 +9,13 @@ import { checkpoint, hasHistory } from './history.mjs';
 const RAW_AGE_DAYS = 14;
 // Captured output only. Scripts, request fixtures and QC tools stay in the tree, because they are
 // how the evidence is reproduced.
-const RAW_DATA_EXTENSIONS = new Set(['.json', '.jsonl', '.ndjson', '.log', '.txt', '.csv', '.tsv', '.out', '.err', '.exit', '.har', '.png', '.jpg', '.jpeg', '.gif', '.webp']);
+const RAW_DATA_EXTENSIONS = new Set(['.json', '.jsonl', '.ndjson', '.log', '.txt', '.csv', '.tsv', '.out', '.err', '.exit', '.har', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.pdf', '.mp4', '.webm', '.zip']);
 const SCRATCH_AGE_DAYS = 14;
 const DEFAULT_HUB_BUDGET_MEGABYTES = 20;
+const DEFAULT_WORK_RUN_MEGABYTES = 50;
+const DEFAULT_EVIDENCE_FILE_KILOBYTES = 512;
+const DEFAULT_EVIDENCE_FOLDER_MEGABYTES = 5;
+const LISTED_PATHS = 10;
 const DAY_MS = 86_400_000;
 const MEGABYTE = 1024 * 1024;
 const GIT_OPTIONS = ['-c', 'core.quotePath=false'];
@@ -164,29 +168,118 @@ function staleScratchDirectories(hub) {
   return found;
 }
 
-// The owner sets the hub's storage budget in `_config/project.json` → `budgets.hubMegabytes`.
-function hubBudgetMegabytes(hub) {
+// The owner sets the hub's budgets in `_config/project.json` → `budgets`; each falls back to its default.
+export function budgets(hub) {
   const config = path.join(hub, '_config', 'project.json');
-  if (!existsSync(config)) return DEFAULT_HUB_BUDGET_MEGABYTES;
-  return Number(JSON.parse(readFileSync(config, 'utf8')).budgets?.hubMegabytes) || DEFAULT_HUB_BUDGET_MEGABYTES;
+  const set = existsSync(config) ? JSON.parse(readFileSync(config, 'utf8')).budgets ?? {} : {};
+  const pick = (name, fallback) => Number(set[name]) || fallback;
+  return {
+    hubMegabytes: pick('hubMegabytes', DEFAULT_HUB_BUDGET_MEGABYTES),
+    draftDays: pick('draftDays', DRAFT_AGE_DAYS),
+    workRunMegabytes: pick('workRunMegabytes', DEFAULT_WORK_RUN_MEGABYTES),
+    evidenceFileKilobytes: pick('evidenceFileKilobytes', DEFAULT_EVIDENCE_FILE_KILOBYTES),
+    evidenceFolderMegabytes: pick('evidenceFolderMegabytes', DEFAULT_EVIDENCE_FOLDER_MEGABYTES),
+  };
+}
+
+// Tracked files per git; empty without a git repository. `skills/` holds tooling fixtures, not agent output.
+function trackedFiles(hub, scope) {
+  const listed = spawnSync('git', ['-C', hub, ...GIT_OPTIONS, 'ls-files', '-z', '--', scope || '.'], { encoding: 'utf8', maxBuffer: 256 * MEGABYTE });
+  if (listed.status !== 0) return [];
+  return listed.stdout.split('\0').filter(Boolean).flatMap((relativeToHub) => {
+    const file = path.join(hub, relativeToHub);
+    return existsSync(file) ? [{ relative: relativeToHub, bytes: statSync(file).size }] : [];
+  });
+}
+
+// A tracked file inside draft/ still counts: git keeps what it already tracks after the folder is ignored.
+export function trackedRawFiles(hub, slug) {
+  return trackedFiles(hub, slug ? `plans/${slug}` : '')
+    .filter(({ relative }) => RAW_DATA_EXTENSIONS.has(path.extname(relative).toLowerCase()))
+    .filter(({ relative }) => !relative.split('/').includes('evidence') && relative.split('/')[0] !== 'skills');
+}
+
+// A draft is aged by its newest file, because creating a directory stamps it with the current time.
+export function staleDrafts(hub) {
+  const limit = budgets(hub).draftDays;
+  const found = [];
+  const walk = (directory) => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const full = path.join(directory, entry.name);
+      if (isOutsideHubContent(full)) continue;
+      if (entry.name !== 'draft') {
+        walk(full);
+        continue;
+      }
+      const files = filesUnder(full).map((file) => statSync(file));
+      const newest = files.length ? Math.max(...files.map((stat) => stat.mtimeMs)) : statSync(full).mtimeMs;
+      if (ageInDays(newest) > limit) found.push({ relative: toHubPath(hub, full), days: ageInDays(newest), bytes: files.reduce((sum, stat) => sum + stat.size, 0) });
+    }
+  };
+  const plans = path.join(hub, 'plans');
+  if (existsSync(plans)) walk(plans);
+  return found;
+}
+
+const listPaths = (paths) => paths.slice(0, LISTED_PATHS).join(', ') + (paths.length > LISTED_PATHS ? ` and ${paths.length - LISTED_PATHS} more` : '');
+
+function evidenceFindings(hub, limits) {
+  const messages = [];
+  const folders = new Map();
+  for (const file of filesUnder(path.join(hub, 'plans'))) {
+    const relative = toHubPath(hub, file);
+    const segments = relative.split('/');
+    const folder = segments.indexOf('evidence');
+    if (folder < 0 || isDraftPath(relative) || !RAW_DATA_EXTENSIONS.has(path.extname(file).toLowerCase())) continue;
+    const bytes = statSync(file).size;
+    const root = segments.slice(0, folder + 1).join('/');
+    folders.set(root, (folders.get(root) ?? 0) + bytes);
+    if (bytes > limits.evidenceFileKilobytes * 1024) messages.push(`${relative}: ${Math.round(bytes / 1024)} KB, over ${limits.evidenceFileKilobytes} KB for one evidence file — keep a smaller capture or leave it in draft/`);
+  }
+  for (const [root, bytes] of folders) {
+    if (bytes > limits.evidenceFolderMegabytes * MEGABYTE) messages.push(`${root}: ${megabytes(bytes)} MB of evidence, over ${limits.evidenceFolderMegabytes} MB for one folder — keep fewer captures`);
+  }
+  return messages;
+}
+
+function workRunFindings(hub, limits) {
+  const runs = new Map();
+  for (const { relative, bytes } of trackedFiles(hub, 'plans')) {
+    const match = relative.match(/^(plans\/[^/]+\/work\/[^/]+)\//);
+    if (match && !isDraftPath(relative)) runs.set(match[1], (runs.get(match[1]) ?? 0) + bytes);
+  }
+  return [...runs]
+    .filter(([, bytes]) => bytes > limits.workRunMegabytes * MEGABYTE)
+    .map(([run, bytes]) => `${run}: ${megabytes(bytes)} MB tracked, over ${limits.workRunMegabytes} MB — move raw output into draft/ and keep only promoted evidence`);
 }
 
 export function storageFindings(hub, slugs) {
   const findings = [];
   const maintenance = (message) => findings.push({ severity: 'maintenance', message });
+  const limits = budgets(hub);
+  const tracked = trackedRawFiles(hub);
+  const inFeature = new Set();
   for (const slug of slugs) {
-    const raw = rawVerificationFiles(hub, slug);
-    if (!raw.length) continue;
-    const bytes = raw.reduce((sum, candidate) => sum + candidate.bytes, 0);
-    maintenance(`plans/${slug}/verification: ${raw.length} raw file(s) (${megabytes(bytes)} MB) older than ${RAW_AGE_DAYS} days are still in the working tree — hub.mjs compact ${slug} --apply moves them into history`);
+    const own = tracked.filter(({ relative }) => relative.startsWith(`plans/${slug}/`));
+    own.forEach(({ relative }) => inFeature.add(relative));
+    if (!own.length) continue;
+    const bytes = own.reduce((sum, file) => sum + file.bytes, 0);
+    maintenance(`plans/${slug}: ${own.length} raw file(s) tracked by git (${megabytes(bytes)} MB), they belong in draft/ — hub.mjs compact ${slug} --apply moves them: ${listPaths(own.map((file) => file.relative))}`);
   }
+  const loose = tracked.filter(({ relative }) => !inFeature.has(relative));
+  if (loose.length) maintenance(`${loose.length} raw file(s) tracked by git outside any feature, they belong in draft/: ${listPaths(loose.map((file) => file.relative))}`);
+  for (const draft of staleDrafts(hub)) {
+    maintenance(`${draft.relative}: draft untouched for ${draft.days} days (${megabytes(draft.bytes)} MB) — hub.mjs drafts prune lists what expired, --apply deletes it`);
+  }
+  for (const message of evidenceFindings(hub, limits)) maintenance(message);
+  for (const message of workRunFindings(hub, limits)) maintenance(message);
   for (const scratch of staleScratchDirectories(hub)) {
     maintenance(`${scratch.relative}: run scratch untouched for ${scratch.days} days — move its task reports and rulings next to plan.md, then delete .sdd/`);
   }
-  const hubBytes = filesUnder(hub).reduce((sum, file) => sum + statSync(file).size, 0);
-  const budget = hubBudgetMegabytes(hub);
-  if (hubBytes > budget * MEGABYTE) {
-    maintenance(`the hub holds ${megabytes(hubBytes)} MB of files outside .git, over ${budget} MB — compact raw verification data, archive finished work, and prune only with owner approval`);
+  const hubBytes = filesUnder(hub).filter((file) => !isDraftPath(toHubPath(hub, file))).reduce((sum, file) => sum + statSync(file).size, 0);
+  if (hubBytes > limits.hubMegabytes * MEGABYTE) {
+    maintenance(`the hub holds ${megabytes(hubBytes)} MB of files outside .git, over ${limits.hubMegabytes} MB — move raw output into draft/, archive finished work, and prune only with owner approval`);
   }
   return findings;
 }
