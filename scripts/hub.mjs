@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { compact, storageFindings } from './compaction.mjs';
+import { compact, draftIgnoreProblem, storageFindings } from './compaction.mjs';
 import { checkpoint, history, historyFindings, show } from './history.mjs';
 import { evaluate, search } from './search.mjs';
 
@@ -520,6 +520,11 @@ function unignoredHubEnv() {
   return [`.env.agents holds hub secrets but is not git-ignored in ${repoRoot} — add .env.agents to .gitignore`];
 }
 
+function unignoredDrafts() {
+  const problem = draftIgnoreProblem(hub);
+  return problem ? [problem] : [];
+}
+
 function strayTopLevelEntries() {
   const allowed = new Set([...frameTopLevel, ...(projectConfig().topLevelExtensions ?? [])]);
   return readdirSync(hub)
@@ -545,7 +550,7 @@ function unbridgedSkills() {
 }
 
 function doctor() {
-  const errors = [...malformedEnvironmentDeclaration(), ...malformedUnmanagedDeclarations(), ...unreachableRuntimes(), ...driftedTools(), ...strayTopLevelEntries(), ...unignoredHubEnv(), ...unbridgedSkills()];
+  const errors = [...malformedEnvironmentDeclaration(), ...malformedUnmanagedDeclarations(), ...unreachableRuntimes(), ...driftedTools(), ...strayTopLevelEntries(), ...unignoredHubEnv(), ...unignoredDrafts(), ...unbridgedSkills()];
   const slugs = featureSlugs();
   // A freshly scaffolded hub has no features yet. That is a valid hub, not a failure — failing here
   // would make the first command the scaffold tells a new user to run look like a broken install.

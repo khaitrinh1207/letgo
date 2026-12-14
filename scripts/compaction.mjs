@@ -26,6 +26,17 @@ function git(hub, gitArgs) {
   return result.stdout.trim();
 }
 
+// Raw agent output lives in `draft/` folders that git must never see. Null when the hub has no git
+// repository or the probe path is ignored; otherwise the line doctor reports.
+export function draftIgnoreProblem(hub) {
+  const top = spawnSync('git', ['-C', hub, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' });
+  if (top.status !== 0) return null;
+  const repoRoot = top.stdout.trim();
+  const probe = path.join(hub, 'plans', '_probe', 'work', '01-probe', 'draft', 'probe.png');
+  const check = spawnSync('git', ['-C', repoRoot, 'check-ignore', '-q', probe], { encoding: 'utf8' });
+  return check.status === 0 ? null : `draft/ is not git-ignored in ${repoRoot} — add draft/ to .gitignore`;
+}
+
 // A directory holding its own `.git` is a vendored repository with its own history, not hub content.
 const isOutsideHubContent = (directory) => path.basename(directory) === '.git' || existsSync(path.join(directory, '.git'));
 

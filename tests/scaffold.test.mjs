@@ -174,3 +174,13 @@ test('scaffold refuses an unknown option or a missing value instead of scaffoldi
   }
 });
 
+
+test('scaffold writes draft/ and .sdd/ into .agents/.gitignore', () => {
+  const workspace = mkdtempSync(path.join(tmpdir(), 'letgo-scaffold-'));
+  const result = runScaffold(workspace);
+
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const lines = readFileSync(path.join(workspace, '.agents', '.gitignore'), 'utf8').split('\n');
+  assert.ok(lines.includes('draft/'));
+  assert.ok(lines.includes('.sdd/'));
+});

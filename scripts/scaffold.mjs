@@ -151,7 +151,7 @@ mkdirSync(hub, { recursive: true });
 let created = 0;
 created += writeIfMissing(workspace, 'AGENTS.md', render('AGENTS.md.tmpl'));
 created += writeIfMissing(hub, 'README.md', render('hub-README.md.tmpl'));
-created += writeIfMissing(hub, '.gitignore', '.env.agents\n*.local.*\n');
+created += writeIfMissing(hub, '.gitignore', '.env.agents\n*.local.*\n.sdd/\ndraft/\n');
 created += writeIfMissing(hub, 'plans/_INSTRUCTION.md', render('plans/_INSTRUCTION.md'));
 created += writeIfMissing(hub, 'plans/_SCHEMA.md', render('plans/_SCHEMA.md'));
 created += writeIfMissing(hub, 'plans/_REGISTRY.md', render('plans/_REGISTRY.md'));

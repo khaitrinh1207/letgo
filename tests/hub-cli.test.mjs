@@ -306,3 +306,26 @@ test('snapshot stores content outside the hub and writes only a manifest inside 
   assert.equal(manifest.snapshotRoot.startsWith(hub), false);
 });
 
+
+function gitHub(gitignore) {
+  const hub = fixture();
+  writeFileSync(path.join(hub, 'plans', 'sample-feature', 'prod-checklist.md'), checklist());
+  spawnSync('git', ['-C', hub, 'init', '--quiet']);
+  writeFileSync(path.join(hub, '.gitignore'), gitignore);
+  return hub;
+}
+
+test('doctor fails when draft/ is not git-ignored', () => {
+  const hub = gitHub('.env.agents\n');
+  const result = run(hub, 'doctor');
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /draft\/ is not git-ignored/);
+  assert.match(result.stderr, /add draft\/ to \.gitignore/);
+});
+
+test('doctor passes when draft/ is git-ignored', () => {
+  const hub = gitHub('.env.agents\ndraft/\n');
+  const result = run(hub, 'doctor');
+  assert.doesNotMatch(result.stderr, /draft\/ is not git-ignored/);
+  assert.equal(result.status, 0, result.stderr);
+});

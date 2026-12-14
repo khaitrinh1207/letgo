@@ -137,7 +137,7 @@ test('show reads an earlier version with line numbers, resolves deleted files, p
 
 test('doctor accepts the hub history entries at the top level', () => {
   const hub = hubFixture();
-  writeFileSync(path.join(hub, '.gitignore'), 'plugins/\n.env.agents\n');
+  writeFileSync(path.join(hub, '.gitignore'), 'plugins/\n.env.agents\ndraft/\n');
   writeFileSync(path.join(hub, '.ignore'), '**/*.jsonl\n');
   writeFileSync(path.join(hub, '.env.agents'), 'API_KEY=local-secret\n');
   rmSync(path.join(hub, 'plans', 'sample-feature'), { recursive: true });
