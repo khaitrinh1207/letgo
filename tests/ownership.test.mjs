@@ -114,7 +114,7 @@ const excludeLines = (repo) => {
   const file = path.join(repo, '.git', 'info', 'exclude');
   return existsSync(file) ? readFileSync(file, 'utf8').split('\n') : [];
 };
-const apply = (hub, type, options) => applyOwnership(hub, 'api', type, planOwnership(hub, 'api', type, options));
+const apply = (hub, type, options) => applyOwnership(hub, 'api', planOwnership(hub, 'api', type, options));
 const ownershipCli = (hub, ...rest) => spawnSync(process.execPath, [cli, '--hub', hub, 'ownership', ...rest], { encoding: 'utf8' });
 // Tracked files are never modified or deleted: everything git reports must be untracked.
 const assertNoTrackedChange = (repo) => {
@@ -128,9 +128,9 @@ test('team writes the four overlays with the header and excludes each of them', 
   const opencode = JSON.parse(read(repo, '.opencode/opencode.json'));
   assert.deepEqual(opencode.instructions, [path.join(hub, 'context', 'api', 'overlay.md')]);
   for (const file of ['CLAUDE.local.md', 'AGENTS.override.md', 'GEMINI.md']) {
-    assert.ok(read(repo, file).startsWith(header('.agents/context/api/overlay.md')), `${file} starts with the header`);
+    assert.ok(read(repo, file).startsWith(header('context/api/overlay.md')), `${file} starts with the header`);
   }
-  assert.equal(read(repo, 'GEMINI.md'), `${header('.agents/context/api/overlay.md')}\n${OVERLAY_TEXT}`);
+  assert.equal(read(repo, 'GEMINI.md'), `${header('context/api/overlay.md')}\n${OVERLAY_TEXT}`);
   for (const file of ['CLAUDE.local.md', 'AGENTS.override.md', 'GEMINI.md', '.opencode/opencode.json']) {
     assert.ok(excludeLines(repo).includes(`/${file}`), `${file} is excluded`);
   }
@@ -182,10 +182,41 @@ test('a .claude/CLAUDE.md symlink to AGENTS.md also counts as already importing 
   assert.ok(!read(repo, 'CLAUDE.local.md').split('\n').includes('@AGENTS.md'));
 });
 
+test('an inline @AGENTS.md in a tracked CLAUDE.md counts as importing it, unless it sits in code', () => {
+  const inline = ownershipWorkspace({ tracked: { 'AGENTS.md': PROJECT_RULES, 'CLAUDE.md': 'Follow @AGENTS.md always.\n' } });
+  apply(inline.hub, 'team');
+  assert.ok(!read(inline.repo, 'CLAUDE.local.md').split('\n').includes('@AGENTS.md'));
+  const quoted = ownershipWorkspace({ tracked: { 'AGENTS.md': PROJECT_RULES, 'CLAUDE.md': 'Write `@AGENTS.md` to import.\n\n```\n@AGENTS.md\n```\n' } });
+  apply(quoted.hub, 'team');
+  assert.ok(read(quoted.repo, 'CLAUDE.local.md').split('\n').includes('@AGENTS.md'));
+});
+
+test('a tracked AGENTS.md that is a symlink to CLAUDE.md is not imported a second time', () => {
+  const { hub, repo } = ownershipWorkspace({ tracked: { 'CLAUDE.md': '# Team rules\n' } });
+  symlinkSync('CLAUDE.md', path.join(repo, 'AGENTS.md'));
+  git(repo, 'add', '--', 'AGENTS.md');
+  git(repo, 'commit', '-q', '-m', 'link');
+  apply(hub, 'team');
+  assert.ok(!read(repo, 'CLAUDE.local.md').split('\n').includes('@AGENTS.md'));
+  assertNoTrackedChange(repo);
+});
+
+test('an AGENTS.md that fits the Codex limit exactly is embedded', () => {
+  const { hub, repo } = ownershipWorkspace();
+  apply(hub, 'team');
+  const size = Buffer.byteLength(read(repo, 'AGENTS.override.md'));
+  const fits = ownershipWorkspace({ agents: { codexProjectDocMaxBytes: size } });
+  apply(fits.hub, 'team');
+  assert.ok(read(fits.repo, 'AGENTS.override.md').includes(PROJECT_RULES));
+  const over = ownershipWorkspace({ agents: { codexProjectDocMaxBytes: size - 1 } });
+  apply(over.hub, 'team');
+  assert.match(read(over.repo, 'AGENTS.override.md'), /is too large to embed/);
+});
+
 test('AGENTS.override.md embeds the team AGENTS.md verbatim with its sha256', () => {
   const { hub, repo } = ownershipWorkspace();
   apply(hub, 'team');
-  const expected = `${header('.agents/context/api/overlay.md')}\n${OVERLAY_TEXT}\n## Project rules (copied from AGENTS.md, sha256 ${sha256(PROJECT_RULES)})\n\n${PROJECT_RULES}`;
+  const expected = `${header('context/api/overlay.md')}\n${OVERLAY_TEXT}\n## Project rules (copied from AGENTS.md, sha256 ${sha256(PROJECT_RULES)})\n\n${PROJECT_RULES}`;
   assert.equal(read(repo, 'AGENTS.override.md'), expected);
 });
 
@@ -212,7 +243,7 @@ test('a tracked GEMINI.md is skipped with the report line and left unchanged', (
   const skip = actions.find((action) => action.kind === 'skip' && action.path.endsWith('GEMINI.md'));
   assert.equal(skip.reason, 'GEMINI.md is tracked by the project; Antigravity cannot receive hub rules here without editing it');
   assert.ok(!actions.some((action) => action.kind !== 'skip' && action.path.endsWith('GEMINI.md')));
-  applyOwnership(hub, 'api', 'team', actions);
+  applyOwnership(hub, 'api', actions);
   assert.equal(read(repo, 'GEMINI.md'), '# Team Gemini rules\n');
   assert.ok(!excludeLines(repo).includes('/GEMINI.md'));
   assertNoTrackedChange(repo);
@@ -223,24 +254,46 @@ test('a tracked .opencode/opencode.json is skipped with the report line and left
   const { hub, repo } = ownershipWorkspace({ tracked: { 'AGENTS.md': PROJECT_RULES, '.opencode/opencode.json': config } });
   const actions = planOwnership(hub, 'api', 'team');
   assert.ok(actions.some((action) => action.kind === 'skip' && action.reason === '.opencode/opencode.json is tracked by the project; OpenCode cannot receive hub rules here without editing it'));
-  applyOwnership(hub, 'api', 'team', actions);
+  applyOwnership(hub, 'api', actions);
   assert.equal(read(repo, '.opencode/opencode.json'), config);
+  assert.ok(!excludeLines(repo).includes('/.opencode/opencode.json'));
   assertNoTrackedChange(repo);
+});
+
+// On a case-insensitive checkout (core.ignorecase) `Gemini.md` and `GEMINI.md` are one file.
+const ignoresCase = (repo) => spawnSync('git', ['-C', repo, 'config', '--get', 'core.ignorecase'], { encoding: 'utf8' }).stdout.trim() === 'true';
+
+test('a tracked case variant of an overlay path is skipped as tracked where git ignores case', () => {
+  const tracked = { 'AGENTS.md': PROJECT_RULES, 'Gemini.md': '# g\n', 'claude.local.md': `${header('context/api/overlay.md')}\nold\n`, '.OpenCode/opencode.json': '{"theme":"dark"}\n' };
+  const { hub, repo } = ownershipWorkspace({ tracked });
+  const actions = planOwnership(hub, 'api', 'team');
+  applyOwnership(hub, 'api', actions);
+  for (const [file, content] of Object.entries(tracked)) assert.equal(read(repo, file), content);
+  assertNoTrackedChange(repo);
+  if (!ignoresCase(repo)) return;
+  const reasons = actions.filter((action) => action.kind === 'skip').map((action) => action.reason);
+  assert.ok(reasons.includes('GEMINI.md is tracked by the project; Antigravity cannot receive hub rules here without editing it'));
+  assert.ok(reasons.includes('CLAUDE.local.md is tracked by the project; Claude Code cannot receive hub rules here without editing it'));
+  assert.ok(reasons.includes('.opencode/opencode.json is tracked by the project; OpenCode cannot receive hub rules here without editing it'));
+  for (const line of ['/GEMINI.md', '/CLAUDE.local.md', '/.opencode/opencode.json']) assert.ok(!excludeLines(repo).includes(line), `${line} is not excluded`);
+  apply(hub, 'personal');
+  for (const [file, content] of Object.entries(tracked)) assert.equal(read(repo, file), content);
 });
 
 test('a tracked AGENTS.override.md is skipped for Codex', () => {
   const { hub, repo } = ownershipWorkspace({ tracked: { 'AGENTS.md': PROJECT_RULES, 'AGENTS.override.md': '# Override\n' } });
   const actions = planOwnership(hub, 'api', 'team');
   assert.ok(actions.some((action) => action.kind === 'skip' && action.reason === 'AGENTS.override.md is tracked by the project; Codex cannot receive hub rules here without editing it'));
-  applyOwnership(hub, 'api', 'team', actions);
+  applyOwnership(hub, 'api', actions);
   assert.equal(read(repo, 'AGENTS.override.md'), '# Override\n');
+  assert.ok(!excludeLines(repo).includes('/AGENTS.override.md'));
 });
 
 test('an untracked CLAUDE.local.md the operator wrote is skipped, unchanged and not excluded', () => {
   const { hub, repo } = ownershipWorkspace({ untracked: { 'CLAUDE.local.md': '# My notes\n' } });
   const actions = planOwnership(hub, 'api', 'team');
   assert.ok(actions.some((action) => action.kind === 'skip' && action.reason === 'CLAUDE.local.md exists and was not generated by letgo; move it away to let letgo manage it'));
-  applyOwnership(hub, 'api', 'team', actions);
+  applyOwnership(hub, 'api', actions);
   assert.equal(read(repo, 'CLAUDE.local.md'), '# My notes\n');
   assert.ok(!excludeLines(repo).includes('/CLAUDE.local.md'));
 });
@@ -250,7 +303,7 @@ test('an untracked GEMINI.md symlink to a tracked file is never written through'
   symlinkSync('docs/rules.md', path.join(repo, 'GEMINI.md'));
   const actions = planOwnership(hub, 'api', 'team');
   assert.ok(actions.some((action) => action.kind === 'skip' && action.path.endsWith('GEMINI.md')));
-  applyOwnership(hub, 'api', 'team', actions);
+  applyOwnership(hub, 'api', actions);
   assert.equal(read(repo, 'docs/rules.md'), '# Team rules\n');
   assertNoTrackedChange(repo);
 });
@@ -291,20 +344,36 @@ test('a worktree is wired in place and excluded in the common git directory', ()
   assert.equal(git(worktree, 'status', '--porcelain'), '');
 });
 
-test('a repository inside a larger git repository is excluded relative to the git top level', () => {
+// A repository folder inside a larger git repository, e.g. `mono/api`.
+function nestedRepository(folder) {
   const { workspace, hub } = ownershipWorkspace();
   const mono = path.join(workspace, 'mono');
-  mkdirSync(path.join(mono, 'api'), { recursive: true });
+  mkdirSync(path.join(mono, folder), { recursive: true });
   git(mono, 'init', '-q');
-  writeFileSync(path.join(mono, 'api', 'AGENTS.md'), PROJECT_RULES);
-  git(mono, 'add', '--', 'api/AGENTS.md');
+  writeFileSync(path.join(mono, folder, 'AGENTS.md'), PROJECT_RULES);
+  git(mono, 'add', '--', `${folder}/AGENTS.md`);
   git(mono, 'commit', '-q', '-m', 'initial');
-  symlinkSync('../../.agents', path.join(mono, 'api', '.agents'));
-  writeFileSync(path.join(hub, '_config', 'project.json'), JSON.stringify({ repositories: [{ id: 'api', path: 'mono/api' }] }));
+  symlinkSync('../../.agents', path.join(mono, folder, '.agents'));
+  writeFileSync(path.join(hub, '_config', 'project.json'), JSON.stringify({ repositories: [{ id: 'api', path: `mono/${folder}` }] }));
+  return { hub, mono };
+}
+const overlayStatus = (mono) => git(mono, 'status', '--porcelain', '--untracked-files=all').split('\n').filter((line) => /CLAUDE\.local|AGENTS\.override|GEMINI|opencode/.test(line));
+
+test('a repository inside a larger git repository is excluded relative to the git top level', () => {
+  const { hub, mono } = nestedRepository('api');
   apply(hub, 'team');
   assert.ok(existsSync(path.join(mono, 'api', 'CLAUDE.local.md')));
   assert.ok(excludeLines(mono).includes('/api/CLAUDE.local.md'));
-  assert.equal(git(mono, 'status', '--porcelain', '--', 'api/CLAUDE.local.md', 'api/AGENTS.override.md', 'api/GEMINI.md', 'api/.opencode'), '');
+  assert.deepEqual(overlayStatus(mono), []);
+  assert.deepEqual(planOwnership(hub, 'api', 'team').filter((action) => action.kind !== 'skip'), []);
+});
+
+test('glob characters in the repository folder are escaped in the exclude lines', () => {
+  const { hub, mono } = nestedRepository('api[1]');
+  apply(hub, 'team');
+  assert.ok(existsSync(path.join(mono, 'api[1]', 'CLAUDE.local.md')));
+  assert.ok(excludeLines(mono).includes('/api\\[1\\]/CLAUDE.local.md'));
+  assert.deepEqual(overlayStatus(mono), []);
   assert.deepEqual(planOwnership(hub, 'api', 'team').filter((action) => action.kind !== 'skip'), []);
 });
 
@@ -312,7 +381,7 @@ test('a missing overlay source is created in the hub before it is copied', () =>
   const { hub, repo } = ownershipWorkspace({ overlay: null });
   const actions = planOwnership(hub, 'api', 'team');
   assert.ok(actions.some((action) => action.kind === 'write' && action.path === '.agents/context/api/overlay.md'));
-  applyOwnership(hub, 'api', 'team', actions);
+  applyOwnership(hub, 'api', actions);
   const source = readFileSync(path.join(hub, 'context', 'api', 'overlay.md'), 'utf8');
   assert.ok(read(repo, 'GEMINI.md').endsWith(source));
 });
@@ -335,7 +404,7 @@ test('personal creates AGENTS.md and CLAUDE.md only when missing and writes no o
 test('personal never recreates a tracked AGENTS.md that was deleted from the working tree', () => {
   const { hub, repo } = ownershipWorkspace();
   const actions = planOwnership(hub, 'api', 'personal');
-  assert.ok(actions.length);
+  assert.ok(!actions.some((action) => action.path === 'api/AGENTS.md'), 'a present tracked AGENTS.md needs nothing');
   unlinkSync(path.join(repo, 'AGENTS.md'));
   const afterDelete = planOwnership(hub, 'api', 'personal');
   assert.ok(afterDelete.some((action) => action.kind === 'skip' && action.path.endsWith('AGENTS.md')));
@@ -364,12 +433,40 @@ test('team to personal lists the generated overlays and --apply removes only the
   assertNoTrackedChange(repo);
 });
 
-test('a generated opencode.json holding nothing else is removed whole', () => {
+// opencode.json carries no header, so letgo cannot tell its own file from the operator's: it only
+// ever takes its entry out, never deletes the file.
+test('switching to personal never deletes an opencode.json, even one holding only the overlay entry', () => {
+  const { hub, repo } = ownershipWorkspace({ untracked: { '.opencode/opencode.json': '{}' } });
+  apply(hub, 'team');
+  assert.deepEqual(JSON.parse(read(repo, '.opencode/opencode.json')).instructions, [path.join(hub, 'context', 'api', 'overlay.md')]);
+  const actions = planOwnership(hub, 'api', 'personal');
+  assert.ok(actions.some((action) => action.kind === 'remove' && action.path === 'api/.opencode/opencode.json' && action.content === '{}\n'));
+  applyOwnership(hub, 'api', actions);
+  assert.equal(read(repo, '.opencode/opencode.json'), '{}\n');
+  assert.ok(!existsSync(path.join(repo, 'GEMINI.md')));
+});
+
+test('a generated overlay that went stale is rewritten', () => {
   const { hub, repo } = ownershipWorkspace();
   apply(hub, 'team');
-  apply(hub, 'personal');
-  assert.ok(!existsSync(path.join(repo, '.opencode', 'opencode.json')));
-  assert.ok(!existsSync(path.join(repo, 'GEMINI.md')));
+  writeFileSync(path.join(hub, 'context', 'api', 'overlay.md'), '# Hub overlay\n\nNew rule.\n');
+  writeFileSync(path.join(repo, 'CLAUDE.local.md'), `${header('context/api/overlay.md')}\nhand edit\n`);
+  const actions = planOwnership(hub, 'api', 'team');
+  for (const file of ['CLAUDE.local.md', 'AGENTS.override.md', 'GEMINI.md']) {
+    assert.ok(actions.some((action) => action.kind === 'write' && action.path === `api/${file}` && action.reason.startsWith('refresh')), `${file} is refreshed`);
+  }
+  applyOwnership(hub, 'api', actions);
+  assert.ok(read(repo, 'GEMINI.md').endsWith('New rule.\n'));
+  assert.ok(read(repo, 'CLAUDE.local.md').includes('@.agents/context/api/overlay.md'));
+});
+
+test('a changed overlay source replaces the previous opencode entry', () => {
+  const { hub, repo } = ownershipWorkspace({ untracked: { '.opencode/opencode.json': JSON.stringify({ instructions: ['docs/style.md'] }) } });
+  apply(hub, 'team');
+  mkdirSync(path.join(hub, 'context', 'shared'), { recursive: true });
+  writeFileSync(path.join(hub, 'context', 'shared', 'rules.md'), '# Shared\n');
+  apply(hub, 'team', { overlay: 'context/shared/rules.md' });
+  assert.deepEqual(JSON.parse(read(repo, '.opencode/opencode.json')).instructions, ['docs/style.md', path.join(hub, 'context', 'shared', 'rules.md')]);
 });
 
 test('personal to team keeps the AGENTS.md the hub created and adds the overlays', () => {
@@ -392,7 +489,7 @@ test('re-running --apply is idempotent', () => {
   assert.ok(read(repo, 'CLAUDE.local.md').split('\n').includes('@AGENTS.md'), 'a CLAUDE.md without the import keeps it in the overlay');
   const again = planOwnership(hub, 'api', 'team');
   assert.deepEqual(again.filter((action) => action.kind !== 'skip'), []);
-  applyOwnership(hub, 'api', 'team', again);
+  applyOwnership(hub, 'api', again);
   apply(hub, 'team');
   assert.deepEqual(files.map((file) => read(repo, file)), first);
   assert.deepEqual(excludeLines(repo), firstExclude);

@@ -1033,7 +1033,7 @@ function ownership(repoId, type) {
     console.log(actions.some((action) => action.kind !== 'skip') ? '\nDRY RUN: nothing changed; re-run with --apply to perform these actions.' : 'Nothing to do.');
     return;
   }
-  applyOwnership(hub, repoId, type, actions);
+  applyOwnership(hub, repoId, actions);
   console.log(`\nAPPLIED: ${actions.filter((action) => action.kind !== 'skip').length} action(s)`);
 }
 
