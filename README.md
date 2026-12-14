@@ -95,6 +95,14 @@ node <skill>/scripts/scaffold.mjs \
 Scaffold is idempotent and never overwrites an existing file, so it is safe to re-run on a hub that
 already exists.
 
+Each repository is `team` (default) or `personal`: pass `--repos api:team,web:personal` or
+`--ownership <type>`. A team repository's tracked instruction files are never edited; the hub
+writes git-excluded overlays (`CLAUDE.local.md`, `AGENTS.override.md`, …) that import the hub rules,
+which win on conflict. A personal repository gets its own `AGENTS.md`. Change a type later with
+`node .agents/_tools/hub.mjs ownership <repo> team|personal` (dry run; `--apply` writes), or ask
+the agent with `/letgo team` or `/letgo personal`. `sync-agents.mjs` and `sync-skill-bridges.mjs`
+are not yet ownership-aware in team repositories.
+
 ## Requirements
 
 **Node 20.11 or newer** (`import.meta.dirname`); `search` needs **22.13 or newer**, because it uses the

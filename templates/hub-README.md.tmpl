@@ -69,6 +69,7 @@ node .agents/_tools/graph.mjs build && node .agents/_tools/hub.mjs lint
 | `environments/` | Cross-environment capability and resource comparisons; the label grammar is in [`environments/README.md`](environments/README.md) |
 | `skills/` | Canonical project/workspace skills |
 | `scripts/` | Project/workspace operational scripts, listed in [`scripts/README.md`](scripts/README.md) |
+| `context/<repo>/overlay.md` | Hub rules for a `team` repository, imported by its generated untracked overlays; `_config/project.json` `repositories[].ownership` (`team` or `personal`) and `hub.mjs ownership <repo> <type> [--apply]` manage them |
 | `_config/` | Secret-free hub and runtime declarations. Hub secrets live in git-ignored `.env.agents` and are loaded by `_tools/sync-agents.mjs` (`${VAR}` and `${HUB_ENV_FILE}`) |
 | `.env.agents` | Local git-ignored hub secrets file (never committed); loaded by `_tools/sync-agents.mjs` and MCP servers via `${HUB_ENV_FILE}` |
 | `_tools/` | Portable deterministic tools governed by `letgo`, guarded by `.checksums.json` |

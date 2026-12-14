@@ -52,4 +52,9 @@ only when the user asks; an end-of-turn hook does it only if the operator wired 
 
 ## Child instructions
 
+Each repository is `team` or `personal` (`ownership` in `.agents/_config/project.json`). Hub rules
+win over a repository's own instruction files; never edit a team repository's tracked ones — hub
+overlays carry the rules. Change a type with
+`node .agents/_tools/hub.mjs ownership <repo> team|personal` (dry run; add `--apply` to write).
+
 {{CHILD_INSTRUCTIONS}}

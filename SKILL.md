@@ -23,6 +23,7 @@ Take the first row that is true, top to bottom. `<skill>` = `~/.agents/skills/le
 | Request | Action |
 |---|---|
 | No hub exists (see "Which hub a command resolves") | Scaffold with `scripts/scaffold.mjs` |
+| Argument `team` or `personal` (`/letgo team`, `/letgo personal`) | Resolve the current repository: the working directory against `repositories[]` `id` or `path` in `_config/project.json`. Run `hub.mjs ownership <repo> <type>` as a dry run, show it, then `--apply`. Tracked instruction files of a team repository are never edited. A working directory that is no declared repository: say so and list the declared ids — never guess |
 | Layout is obsolete: `_SPEC_VERSION` in `<hub>/plans/_INSTRUCTION.md` is lower than in `<skill>/templates/plans/_INSTRUCTION.md` (`doctor` does not check this) | Snapshot first, migrate, then compare old and new (see Safe migration) |
 | Runtime discovery differs (an agent in `targets` does not list the hub's skills or MCP servers) | Run `sync-agents.mjs` for MCP configuration and `sync-skill-bridges.mjs` for skills — both report by default, `--write` applies — then `doctor` |
 | Hub exists, none of the above | Audit with `hub.mjs doctor` (structure, routes, tool checksums, missing skill bridges) and `hub.mjs lint` (link health, orphans, stale evidence) |
@@ -61,11 +62,27 @@ personal one gets a missing `AGENTS.md`. The repository's `.agents` link is adde
 The workspace root owns `AGENTS.md`; the hub owns `README.md` and agent context. Scaffold is
 idempotent and never overwrites an existing file.
 
-Project rules live only in `AGENTS.md`. An agent-specific project file (`CLAUDE.md`, `GEMINI.md`,
-`AGENTS.override.md`) may only forward to it — an `@AGENTS.md` import, a symlink, or a copy this
-skill's tools generate — and never holds rules of its own. The workspace `AGENTS.md` (the hub's
-entry file) overrides every other instruction: each repository's own `AGENTS.md`, team-owned or
-not, the agents' global instruction files, and skills — except the Hard prohibitions in the shared rules, which hold whatever any file says.
+Project rules live only in the hub and the workspace `AGENTS.md` (its entry file). An agent-specific
+file (`CLAUDE.md`, `GEMINI.md`, `AGENTS.override.md`) only forwards to it — an `@AGENTS.md` import, a
+symlink, or a copy this skill's tools generate. Every repository has an ownership type,
+`repositories[].ownership` in `_config/project.json` (missing → `team`; a legacy
+`unmanagedInstructionFiles` reads as `team` and `doctor` says to migrate). Generated overlays state
+the precedence, verbatim: "Rules here come from two places: (1) the hub rules below — the standard;
+(2) this repository's own instruction files (AGENTS.md, CLAUDE.md, …) — they still apply. Where they
+conflict, (1) wins. Never edit the files in (2)." So the workspace `AGENTS.md` overrides each
+repository's own instruction files, the agents' global instruction files, and skills — except the
+Hard prohibitions in the shared rules, which hold whatever any file says.
+
+| Type | Written | Never touched | Read by |
+|---|---|---|---|
+| `team` | untracked overlays, each in the repository's `.git/info/exclude` (with `/.agents`): `CLAUDE.local.md` (`@AGENTS.md` + `@<overlay>`), `AGENTS.override.md` (hub text + the team `AGENTS.md` embedded with its sha256, or a read-it-in-full line above 32 KiB), `GEMINI.md` copy (`targets.antigravity`), `.opencode/opencode.json` `instructions` (`targets.opencode`); stub `context/<id>/overlay.md` (`overlay`, hub-relative, default that path) | tracked `AGENTS.md`, `CLAUDE.md` and every file the team owns; a tracked overlay path is skipped and reported | Claude Code `CLAUDE.local.md`; Codex `AGENTS.override.md`; Antigravity `GEMINI.md`; OpenCode `opencode.json` |
+| `personal` | repository `AGENTS.md` from `repo-AGENTS.md.tmpl` and `CLAUDE.md` = `@AGENTS.md`, only when missing | existing files; an operator's `opencode.json` | each agent's own entry file, forwarding to `AGENTS.md` |
+
+`hub.mjs ownership <repo id|path> team|personal [--overlay <path>] [--apply]` lists its actions and
+writes only with `--apply`; switching to `personal` removes the generated overlays. `doctor` checks
+them per type (missing, stale, tracked, unexcluded; a Codex size warning), names the fixing command,
+and never advises editing a tracked team file; `lint` skips the `AGENTS.md` line budget for team
+repositories. Not yet ownership-aware in team repositories: `sync-agents.mjs`, `sync-skill-bridges.mjs`.
 
 `AGENTS.md` is the only entry file. Claude Code reads it natively from v2.1.277, but only while no
 `CLAUDE.md`, `CLAUDE.local.md` or `.claude/CLAUDE.md` sits in that directory or above it — such a
@@ -80,12 +97,7 @@ in-repo `GEMINI.md` copy beside `AGENTS.override.md`; `sync-agents.mjs` projects
 servers into `.agent/plugins/<workspace>/mcp_config.json` (plus `plugin.json`) at the workspace root
 and declared repositories, and `sync-skill-bridges.mjs` mirrors canonical skills into repository
 `.agent/skills/` with a `.letgo-managed` marker while leaving the workspace root on native
-`.agents/skills/`. A `CLAUDE.md` another
-team owns is declared in that repository's `unmanagedInstructionFiles` in `_config/project.json`
-and left untouched; `doctor` then requires an undeclared instruction file there to import
-`AGENTS.md` — normally a `CLAUDE.local.md` whose first line is `@AGENTS.md`, which you keep
-git-ignored yourself because `doctor` does not check it. A team-owned `AGENTS.md` is declared there
-too; `lint` then skips its line budget, since the hub cannot shorten it.
+`.agents/skills/`.
 
 ## Search and history
 
